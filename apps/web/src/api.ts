@@ -81,6 +81,22 @@ export interface ComparisonGroup {
   sameDevices: boolean;
 }
 
+/** Piste et sa vérification (voir `GET /api/recordings/:id/tracks`). */
+export interface TrackOverview {
+  audioIndex: number;
+  role: string;
+  roleSource: string;
+  title: string | null;
+  codec: string | null;
+  channels: number | null;
+  sampleRate: number | null;
+  confirmed: boolean;
+  usedForTranscription: boolean;
+  usedForEditing: boolean;
+  transcription: { id: string; model: string; status: string; completedAt: string | null } | null;
+  needsTranscription: boolean;
+}
+
 export interface Job {
   id: string;
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'interrupted' | 'cancelled';
@@ -138,6 +154,19 @@ export const api = {
    */
   importRecording: (body: { path: string; gameId?: string }) =>
     getJson<{ recording: Recording; created: boolean }>('/api/recordings', send('POST', body)),
+  /** Pistes : rôle, provenance, usage et transcriptions existantes. */
+  tracks: (recordingId: string) =>
+    getJson<{ tracks: TrackOverview[]; toTranscribe: number[]; unconfirmed: number[] }>(
+      `/api/recordings/${recordingId}/tracks`,
+    ),
+  /** Prépare l'extrait d'écoute (30 s) d'une piste à partir de `startMs`. */
+  prepareTrackPreview: (recordingId: string, audioIndex: number, startMs: number) =>
+    getJson<{ status: 'ready' | 'pending'; job?: Job | null; startMs: number; endMs: number }>(
+      `/api/recordings/${recordingId}/tracks/${audioIndex}/preview`,
+      send('POST', { startMs }),
+    ),
+  trackPreviewUrl: (recordingId: string, audioIndex: number, startMs: number) =>
+    `/api/recordings/${recordingId}/tracks/${audioIndex}/preview?startMs=${startMs}`,
   /** Ouvre l'explorateur de Windows (sélection multiple) ; rien n'est importé à ce stade. */
   pickFiles: () =>
     getJson<{
