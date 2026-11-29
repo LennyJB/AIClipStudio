@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   encodePowerShell,
+  fileNameOf,
   filterPickedPaths,
   parsePickerOutput,
   PICKER_SCRIPT,
@@ -45,5 +46,11 @@ describe('fenêtre native de sélection (Windows)', () => {
     ]);
     expect(accepted).toEqual([`${abs}a.MKV`, `${abs}b.ts`]);
     expect(rejected.map((r) => r.fileName)).toEqual(['c.avi', 'sans-extension', 'relatif.mp4']);
+  });
+
+  it('nom de fichier : chemins Windows et POSIX, sur toutes les plateformes', () => {
+    expect(fileNameOf('C:\\Vidéos\\stream.mkv')).toBe('stream.mkv');
+    expect(fileNameOf('/home/v/b.mp4')).toBe('b.mp4');
+    expect(fileNameOf('seul.ts')).toBe('seul.ts');
   });
 });

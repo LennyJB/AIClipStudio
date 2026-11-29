@@ -1,11 +1,10 @@
-import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { listGameProfileIds } from '@acs/editorial';
 import { AppError, TrackRoleSchema } from '@acs/shared';
 import type { AppContext } from '../context';
 import { MediaAccess } from '../clips/media-access';
-import { filterPickedPaths } from '../recordings/file-picker';
+import { fileNameOf, filterPickedPaths } from '../recordings/file-picker';
 import { importRecording } from '../recordings/import';
 import { JobRepository, RecordingRepository } from '../recordings/repository';
 import type { Services } from '../services';
@@ -68,7 +67,7 @@ export function registerRecordingRoutes(app: FastifyInstance, ctx: AppContext, s
     const { accepted, rejected } = filterPickedPaths(picked);
     return {
       cancelled: picked.length === 0,
-      files: accepted.map((p) => ({ path: p, fileName: path.basename(p) })),
+      files: accepted.map((p) => ({ path: p, fileName: fileNameOf(p) })),
       rejected,
     };
   });

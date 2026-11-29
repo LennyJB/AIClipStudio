@@ -78,6 +78,9 @@ export function parsePickerOutput(stdout: string): string[] {
   return data as string[];
 }
 
+/** Nom d'un fichier, quel que soit le séparateur (chemins Windows lus aussi sous Linux). */
+export const fileNameOf = (p: string) => p.split(/[\\/]/u).pop() ?? p;
+
 /** Sépare les fichiers acceptés de ceux refusés (non absolus ou format non pris en charge). */
 export function filterPickedPaths(paths: readonly string[]): {
   accepted: string[];
@@ -86,14 +89,15 @@ export function filterPickedPaths(paths: readonly string[]): {
   const accepted: string[] = [];
   const rejected: { fileName: string; reason: string }[] = [];
   for (const p of [...new Set(paths)]) {
-    const ext = path.extname(p).toLowerCase();
-    if (!path.isAbsolute(p)) {
-      rejected.push({ fileName: path.basename(p), reason: 'chemin non absolu' });
-    } else if (!(SUPPORTED_EXTENSIONS as readonly string[]).includes(ext)) {
+    // Format vérifié d'abord : c'est la raison la plus utile à afficher.
+    const ext = path.extname(fileNameOf(p)).toLowerCase();
+    if (!(SUPPORTED_EXTENSIONS as readonly string[]).includes(ext)) {
       rejected.push({
-        fileName: path.basename(p),
+        fileName: fileNameOf(p),
         reason: `format non pris en charge (${ext || 'aucune extension'}) : ${labels} attendu`,
       });
+    } else if (!path.isAbsolute(p)) {
+      rejected.push({ fileName: fileNameOf(p), reason: 'chemin non absolu' });
     } else accepted.push(p);
   }
   return { accepted, rejected };
