@@ -3,9 +3,12 @@ import { z } from 'zod';
 /**
  * Rôle d'une piste audio d'un enregistrement OBS.
  *  - mic     : micro du créateur seul
- *  - discord : vocal des coéquipiers seul
- *  - game    : son du jeu / navigateur, sans voix
- *  - mix     : tout mélangé (jeu + navigateur + micro + Discord)
+ *  - discord : conversations Discord seules
+ *  - game    : son du jeu / navigateur, y compris les voix des joueurs EN JEU si elles passent
+ *              par le jeu (jamais le micro du créateur ni Discord)
+ *  - mix     : piste globale (« Tout ») dont la composition n'est PAS connue : jamais considérée
+ *              comme micro, jeu ou Discord, jamais séparée
+ *  - unknown : rôle non établi, à confirmer par le créateur
  */
 export const TrackRoleSchema = z.enum(['mic', 'discord', 'game', 'mix', 'unknown']);
 export type TrackRole = z.infer<typeof TrackRoleSchema>;

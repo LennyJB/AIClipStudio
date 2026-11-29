@@ -6,6 +6,9 @@ import type { AppContext } from '../context';
 import { MediaAccess } from '../clips/media-access';
 import { fileNameOf, filterPickedPaths } from '../recordings/file-picker';
 import { importRecording } from '../recordings/import';
+import { TRACK_PREVIEW_MS, tracksOverview } from '../recordings/tracks-overview';
+import { openServableFile } from '../review/servable-file';
+import { sendWav } from '../review/send-wav';
 import { JobRepository, RecordingRepository } from '../recordings/repository';
 import type { Services } from '../services';
 import { parse } from './validation';
@@ -27,12 +30,15 @@ const StemsBody = z
   .strict()
   .refine((b) => b.srcEndMs > b.srcStartMs, 'srcEndMs doit être supérieur à srcStartMs');
 const IdParams = z.object({ id: z.uuid() });
+const TrackParams = z.object({ id: z.uuid(), audioIndex: z.coerce.number().int().min(0).max(63) });
+const PreviewBody = z.object({ startMs: z.number().int().nonnegative() }).strict();
+const PreviewQuery = z.object({ startMs: z.coerce.number().int().nonnegative() }).strict();
 const AnyIdParams = z.object({ id: z.string().min(1).max(64) });
 
 export function registerRecordingRoutes(app: FastifyInstance, ctx: AppContext, services: Services) {
   const recordings = new RecordingRepository(ctx.db);
   const jobs = new JobRepository(ctx.db);
-  const { runner, derivatives, filePicker } = services;
+  const { runner, derivatives, filePicker, transcriptions } = services;
   // Mêmes contrôles que l'accès aux médias de l'éditeur : seule l'interface locale (et non une
   // page web quelconque ouverte dans le navigateur) peut ouvrir une fenêtre sur le bureau.
   const access = new MediaAccess(ctx.config.editor);
@@ -90,6 +96,61 @@ export function registerRecordingRoutes(app: FastifyInstance, ctx: AppContext, s
     }
     recordings.updateRoles(id, roles);
     return { recording: getOr404(id) };
+  });
+
+  /**
+   * Pistes et leur vérification : rôle et provenance (confirmé ou déduit), usage d'après les
+   * rôles actuels (transcription, montage), transcriptions existantes et pistes restant à
+   * transcrire. Corriger un rôle n'invalide aucune transcription (liées à la piste).
+   */
+  app.get('/api/recordings/:id/tracks', async (req) => {
+    const { id } = parse(IdParams, req.params);
+    const rec = getOr404(id);
+    const tracks = tracksOverview(rec.audioTracks, transcriptions.repo.listForRecording(id));
+    return {
+      tracks,
+      toTranscribe: tracks.filter((t) => t.needsTranscription).map((t) => t.audioIndex),
+      unconfirmed: tracks.filter((t) => !t.confirmed).map((t) => t.audioIndex),
+    };
+  });
+
+  /** Fenêtre d'écoute d'une piste : 30 s à partir de `startMs`, bornée à l'enregistrement. */
+  const previewWindow = (id: string, startMs: number) => {
+    const rec = getOr404(id);
+    const durationMs = rec.durationSec === null ? null : Math.round(rec.durationSec * 1000);
+    const start = durationMs === null ? startMs : Math.min(startMs, Math.max(0, durationMs - 1000));
+    const end = Math.min(durationMs ?? Number.MAX_SAFE_INTEGER, start + TRACK_PREVIEW_MS);
+    return { startMs: start, endMs: end };
+  };
+
+  /**
+   * Prépare l'extrait d'écoute d'UNE piste (vérifier son rôle avant de le confirmer) : 200 prêt,
+   * 202 en cours. Extraction locale depuis l'original en lecture seule ; rien n'est transmis.
+   */
+  app.post('/api/recordings/:id/tracks/:audioIndex/preview', async (req, reply) => {
+    const { id, audioIndex } = parse(TrackParams, req.params);
+    const { startMs } = parse(PreviewBody, req.body);
+    const window = previewWindow(id, startMs);
+    const res = derivatives.requestPreviewAudio(id, window, audioIndex);
+    const d = res.audio[0];
+    if (res.status === 'ready' && d) {
+      return reply.status(200).send({ status: 'ready', durationMs: d.durationMs, ...window });
+    }
+    return reply.status(202).send({ status: 'pending', job: res.jobs[0] ?? null, ...window });
+  });
+
+  /** Lecture de l'extrait préparé (chemin lu en base et vérifié, jamais fourni par le client). */
+  app.get('/api/recordings/:id/tracks/:audioIndex/preview', async (req, reply) => {
+    const { id, audioIndex } = parse(TrackParams, req.params);
+    const { startMs } = parse(PreviewQuery, req.query);
+    const d = derivatives.findPreviewAudio(id, previewWindow(id, startMs), audioIndex);
+    if (!d) throw new AppError('NOT_READY', 'Extrait d’écoute pas encore prêt : préparez-le');
+    const file = await openServableFile(
+      derivatives.abs(d.relPath),
+      ctx.config.paths.processing,
+      '.wav',
+    );
+    return sendWav(req, reply, file);
   });
 
   /** WAV 16 kHz mono pour Whisper (tout l'enregistrement). 200 si prêt, 202 si en préparation. */

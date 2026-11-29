@@ -328,11 +328,16 @@ export class DerivativeService {
   }
 
   /**
-   * Extrait d'écoute d'un passage (revue, étape 5) : piste « tout » (rôle mix) uniquement, WAV mono
-   * 48 kHz, sur la plage demandée. Aucune forme d'onde. Original en lecture seule, cache commun.
+   * Extrait d'écoute d'un passage, WAV mono 48 kHz, sur la plage demandée. Aucune forme d'onde.
+   * Original en lecture seule, cache commun. Par défaut la piste « tout » (revue, étape 5) ;
+   * `audioIndex` : une piste précise (vérification des rôles des pistes). Écoute LOCALE seulement.
    */
-  requestPreviewAudio(recordingId: string, range: { startMs: number; endMs: number }) {
-    const { audioIndex } = this.previewTrack(recordingId, range);
+  requestPreviewAudio(
+    recordingId: string,
+    range: { startMs: number; endMs: number },
+    track?: number,
+  ) {
+    const { audioIndex } = this.previewTrack(recordingId, range, track);
     return this.requestAudio(recordingId, 'audio_stem', [audioIndex], range, 'interactive', range, {
       profile: 'preview',
       waveforms: false,
@@ -340,8 +345,8 @@ export class DerivativeService {
   }
 
   /** Extrait d'écoute déjà disponible (fichier présent), sans rien produire. */
-  findPreviewAudio(recordingId: string, range: { startMs: number; endMs: number }) {
-    const { audioIndex, fp } = this.previewTrack(recordingId, range);
+  findPreviewAudio(recordingId: string, range: { startMs: number; endMs: number }, track?: number) {
+    const { audioIndex, fp } = this.previewTrack(recordingId, range, track);
     return this.findUsable(
       recordingId,
       fp,
@@ -349,7 +354,11 @@ export class DerivativeService {
     );
   }
 
-  private previewTrack(recordingId: string, range: { startMs: number; endMs: number }) {
+  private previewTrack(
+    recordingId: string,
+    range: { startMs: number; endMs: number },
+    audioIndex?: number,
+  ) {
     const { rec, fp } = this.loadRecording(recordingId);
     if (
       !Number.isInteger(range.startMs) ||
@@ -359,6 +368,12 @@ export class DerivativeService {
       range.endMs - range.startMs > PREVIEW_MAX_MS
     ) {
       throw new AppError('VALIDATION_FAILED', 'Plage d’écoute invalide ou trop longue');
+    }
+    if (audioIndex !== undefined) {
+      if (!rec.audioTracks.some((t) => t.audioIndex === audioIndex)) {
+        throw new AppError('NOT_FOUND', `Piste ${audioIndex + 1} absente de cet enregistrement`);
+      }
+      return { audioIndex, fp };
     }
     const mix = rec.audioTracks.find((t) => t.role === 'mix');
     if (!mix) {
