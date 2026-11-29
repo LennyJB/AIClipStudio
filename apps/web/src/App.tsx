@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { fetchHealth, type HealthResponse } from './api';
+import { JobsCenter } from './components/JobsCenter';
 import { Recordings } from './components/Recordings';
 import { EditorPage } from './editor/EditorPage';
 import { LibraryPanel } from './library/LibraryPanel';
@@ -73,6 +74,7 @@ function Home() {
           </ul>
         )}
       </section>
+      <JobsCenter />
       <Recordings />
       <LibraryPanel />
     </main>
