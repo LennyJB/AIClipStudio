@@ -3,6 +3,7 @@ import { api, type Recording } from '../api';
 import { formatDuration } from '../format';
 import { warningLabel } from './media-warnings';
 import { AnalysisPanel } from './AnalysisPanel';
+import { ImportRecordings } from './ImportRecordings';
 import { ContentTypesPanel } from './ContentTypesPanel';
 import { ClipsPanel } from './clips/ClipsPanel';
 import { ReviewPanel } from './ReviewPanel';
@@ -118,58 +119,6 @@ export function RecordingHealth({
   );
 }
 
-/** Import d'un fichier local par son chemin (rediffusion Twitch téléchargée, OBS…). */
-function ImportForm({ onImported }: { onImported: (r: Recording, created: boolean) => void }) {
-  const [path, setPath] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const submit = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await api.importRecording({ path: path.trim() });
-      onImported(r.recording, r.created);
-      setPath('');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <form
-      className="import-form"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void submit();
-      }}
-    >
-      <label>
-        Chemin du fichier (MKV, MP4, MOV, M4V ou TS){' '}
-        <input
-          type="text"
-          value={path}
-          onChange={(e) => setPath(e.target.value)}
-          placeholder="D:\Rediffusions\stream.mp4"
-          data-testid="import-path"
-          disabled={busy}
-        />
-      </label>{' '}
-      <button type="submit" disabled={busy || !path.trim()} data-testid="import-submit">
-        {busy ? 'Contrôle du fichier…' : 'Importer'}
-      </button>
-      <p className="small muted">
-        Le fichier est seulement lu, jamais modifié ni copié. Aucune connexion à Twitch.
-      </p>
-      {error && (
-        <p className="error" role="alert" data-testid="import-error">
-          {error}
-        </p>
-      )}
-    </form>
-  );
-}
-
 /** Enregistrements importés et leur transcription. */
 export function Recordings() {
   const [recordings, setRecordings] = useState<Recording[] | null>(null);
@@ -198,7 +147,7 @@ export function Recordings() {
     <>
       <section className="card" aria-label="Enregistrements">
         <h2>Enregistrements</h2>
-        <ImportForm onImported={onImported} />
+        <ImportRecordings onImported={onImported} />
         {notice && (
           <p className="small" role="status" data-testid="import-notice">
             {notice}
@@ -207,8 +156,7 @@ export function Recordings() {
         {error && <p className="error">{error}</p>}
         {recordings?.length === 0 && (
           <p className="muted">
-            Aucun enregistrement. Importez-en un ci-dessus, ou avec{' '}
-            <code>npm run import -- "chemin\vers\stream.mkv" --no-extract</code>.
+            Aucun enregistrement. Cliquez sur « Importer » et choisissez vos vidéos.
           </p>
         )}
         {recordings && recordings.length > 0 && (

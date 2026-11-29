@@ -4,6 +4,8 @@ export interface HealthResponse {
   uptimeSeconds: number;
   database: 'ok';
   claudeConfigured: boolean;
+  /** Fenêtre native de sélection de fichiers disponible (Windows). */
+  filePicker?: boolean;
 }
 
 export async function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
@@ -33,6 +35,7 @@ export interface Recording {
   durationSec: number | null;
   durationSource?: string | null;
   container?: string;
+  sizeBytes?: number;
   gameId: string;
   audioTracks: AudioTrack[];
   warnings?: string[];
@@ -129,8 +132,19 @@ export const api = {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ roles }),
     }),
+  /**
+   * Importe un fichier local DÉSIGNÉ PAR LE SERVEUR (fenêtre de sélection native) : il est
+   * référencé, jamais copié ni modifié. Aucun chemin n'est saisi par l'utilisateur.
+   */
   importRecording: (body: { path: string; gameId?: string }) =>
     getJson<{ recording: Recording; created: boolean }>('/api/recordings', send('POST', body)),
+  /** Ouvre l'explorateur de Windows (sélection multiple) ; rien n'est importé à ce stade. */
+  pickFiles: () =>
+    getJson<{
+      cancelled: boolean;
+      files: { path: string; fileName: string }[];
+      rejected: { fileName: string; reason: string }[];
+    }>('/api/recordings/pick-files', send('POST', {})),
   transcriptionConfig: () => getJson<TranscriptionConfig>('/api/transcription/config'),
   transcriptions: (recordingId: string) =>
     getJson<{ transcriptions: Transcription[]; comparisons: ComparisonGroup[] }>(

@@ -19,6 +19,19 @@ export function formatDuration(ms: number | null): string {
   return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`;
 }
 
+/** Taille lisible : « 38,2 Go », « 512 Mo ». */
+export function formatBytes(bytes: number): string {
+  const units = ['o', 'Ko', 'Mo', 'Go', 'To'];
+  let v = bytes;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i += 1;
+  }
+  const digits = i === 0 || v >= 100 ? 0 : 1;
+  return `${v.toFixed(digits).replace('.', ',')} ${units[i]}`;
+}
+
 export const ROLE_LABELS: Record<string, string> = {
   mic: 'Micro',
   discord: 'Discord',

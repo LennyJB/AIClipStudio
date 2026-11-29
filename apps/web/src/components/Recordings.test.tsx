@@ -51,37 +51,89 @@ describe('état d’un enregistrement', () => {
   });
 });
 
-describe('import par chemin', () => {
-  it('importe, affiche l’état ; refus du serveur affiché', async () => {
+describe('import par l’explorateur Windows', () => {
+  it('aucun champ de chemin : « Importer » ouvre l’explorateur puis importe chaque fichier', async () => {
     vi.spyOn(api, 'recordings').mockResolvedValue({ recordings: [] });
+    const pick = vi.spyOn(api, 'pickFiles').mockResolvedValue({
+      cancelled: false,
+      files: [
+        { path: 'D:\\Streams\\a.mkv', fileName: 'a.mkv' },
+        { path: 'D:\\Streams\\b.mp4', fileName: 'b.mp4' },
+        { path: 'D:\\Streams\\c.mov', fileName: 'c.mov' },
+      ],
+      rejected: [{ fileName: 'notes.txt', reason: 'format non pris en charge (.txt)' }],
+    });
     const imp = vi
       .spyOn(api, 'importRecording')
       .mockResolvedValueOnce({
+        recording: rec({ id: 'a', fileName: 'a.mkv', sizeBytes: 3 * 1024 ** 3, container: 'mkv' }),
+        created: true,
+      })
+      .mockResolvedValueOnce({
         recording: rec({
+          id: 'b',
+          fileName: 'b.mp4',
           health: { status: 'degraded', issues: ['truncated'] },
           warnings: ['truncated'],
         }),
-        created: true,
+        created: false,
       })
-      .mockRejectedValueOnce(
-        new ApiError('Format non pris en charge (.avi)', 400, 'MEDIA_UNSUPPORTED', null),
-      );
+      .mockRejectedValueOnce(new ApiError('Aucune piste audio', 400, 'MEDIA_UNSUPPORTED', null));
     render(<Recordings />);
-    const input = await screen.findByTestId('import-path');
-    fireEvent.change(input, { target: { value: 'D:\\Rediffusions\\rediffusion.mp4' } });
-    fireEvent.click(screen.getByTestId('import-submit'));
-    await waitFor(() =>
-      expect(screen.getByTestId('import-notice').textContent).toContain(
-        'partiellement exploitable',
+    await screen.findByTestId('import-button');
+    expect(screen.queryByRole('textbox')).toBeNull();
+    fireEvent.click(screen.getByTestId('import-button'));
+    const queue = await screen.findByRole('status', { name: 'Progression de l’import' });
+    await waitFor(() => expect(queue.textContent).toContain('3 / 3 fichier(s) · 2 en erreur'));
+    expect(pick).toHaveBeenCalledTimes(1);
+    // Fichiers importés un par un, avec le chemin renvoyé par l'explorateur (jamais saisi).
+    expect(imp.mock.calls.map((c) => c[0])).toEqual([
+      { path: 'D:\\Streams\\a.mkv' },
+      { path: 'D:\\Streams\\b.mp4' },
+      { path: 'D:\\Streams\\c.mov' },
+    ]);
+    expect(queue.textContent).toContain('Importé');
+    expect(queue.textContent).toContain('3,0 Go · 1 h 00 min · MKV · 1 piste(s) audio');
+    expect(queue.textContent).toContain('Déjà importé');
+    expect(queue.textContent).toContain('partiellement exploitable');
+    expect(queue.textContent).toContain('Aucune piste audio');
+    expect(queue.textContent).toContain('notes.txt');
+    // Les enregistrements importés apparaissent dans la liste.
+    expect(screen.getByRole('button', { name: 'a.mkv' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'b.mp4' })).toBeTruthy();
+  });
+
+  it('double clic : une seule fenêtre ; annulation : rien n’est importé', async () => {
+    vi.spyOn(api, 'recordings').mockResolvedValue({ recordings: [] });
+    let close!: (v: Awaited<ReturnType<typeof api.pickFiles>>) => void;
+    const pick = vi.spyOn(api, 'pickFiles').mockReturnValue(new Promise((r) => (close = r)));
+    const imp = vi.spyOn(api, 'importRecording');
+    render(<Recordings />);
+    const button = await screen.findByTestId('import-button');
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(pick).toHaveBeenCalledTimes(1);
+    expect(button.textContent).toContain('Choisissez vos vidéos');
+    close({ cancelled: true, files: [], rejected: [] });
+    await waitFor(() => expect(button.textContent).toBe('Importer'));
+    expect(imp).not.toHaveBeenCalled();
+    expect(screen.queryByRole('status', { name: 'Progression de l’import' })).toBeNull();
+  });
+
+  it('explorateur indisponible : message clair, sans champ de chemin', async () => {
+    vi.spyOn(api, 'recordings').mockResolvedValue({ recordings: [] });
+    vi.spyOn(api, 'pickFiles').mockRejectedValue(
+      new ApiError(
+        'La fenêtre de sélection de fichiers n’est disponible que sous Windows',
+        503,
+        'TOOL_MISSING',
+        null,
       ),
     );
-    expect(imp).toHaveBeenCalledWith({ path: 'D:\\Rediffusions\\rediffusion.mp4' });
-    expect(screen.getByTestId('recording-degraded')).toBeTruthy();
-    fireEvent.change(input, { target: { value: 'D:\\x.avi' } });
-    fireEvent.click(screen.getByTestId('import-submit'));
-    expect((await screen.findByTestId('import-error')).textContent).toContain(
-      'Format non pris en charge',
-    );
+    render(<Recordings />);
+    fireEvent.click(await screen.findByTestId('import-button'));
+    expect((await screen.findByTestId('import-error')).textContent).toContain('que sous Windows');
+    expect(screen.queryByRole('textbox')).toBeNull();
   });
 });
 
