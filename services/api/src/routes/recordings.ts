@@ -1,8 +1,11 @@
+import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { listGameProfileIds } from '@acs/editorial';
 import { AppError, TrackRoleSchema } from '@acs/shared';
 import type { AppContext } from '../context';
+import { MediaAccess } from '../clips/media-access';
+import { filterPickedPaths } from '../recordings/file-picker';
 import { importRecording } from '../recordings/import';
 import { JobRepository, RecordingRepository } from '../recordings/repository';
 import type { Services } from '../services';
@@ -30,7 +33,10 @@ const AnyIdParams = z.object({ id: z.string().min(1).max(64) });
 export function registerRecordingRoutes(app: FastifyInstance, ctx: AppContext, services: Services) {
   const recordings = new RecordingRepository(ctx.db);
   const jobs = new JobRepository(ctx.db);
-  const { runner, derivatives } = services;
+  const { runner, derivatives, filePicker } = services;
+  // Mêmes contrôles que l'accès aux médias de l'éditeur : seule l'interface locale (et non une
+  // page web quelconque ouverte dans le navigateur) peut ouvrir une fenêtre sur le bureau.
+  const access = new MediaAccess(ctx.config.editor);
 
   const getOr404 = (id: string) => {
     const rec = recordings.get(id);
@@ -50,6 +56,22 @@ export function registerRecordingRoutes(app: FastifyInstance, ctx: AppContext, s
   });
 
   app.get('/api/recordings', async () => ({ recordings: recordings.list() }));
+
+  /**
+   * Ouvre l'explorateur NATIF de Windows (sélection multiple de vidéos) et renvoie les fichiers
+   * choisis, sans rien importer : l'interface importe ensuite chacun d'eux, avec sa progression.
+   * `cancelled` : fenêtre fermée sans choix. Corps JSON obligatoire (`{}`).
+   */
+  app.post('/api/recordings/pick-files', async (req) => {
+    access.checkTokenRequest(req);
+    const picked = await filePicker.pickVideos();
+    const { accepted, rejected } = filterPickedPaths(picked);
+    return {
+      cancelled: picked.length === 0,
+      files: accepted.map((p) => ({ path: p, fileName: path.basename(p) })),
+      rejected,
+    };
+  });
 
   app.get('/api/recordings/:id', async (req) => {
     const { id } = parse(IdParams, req.params);

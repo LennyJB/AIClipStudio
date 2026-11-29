@@ -14,6 +14,7 @@ import { ExportAudioService } from './clips/export-audio';
 import { ClipProjectService } from './clips/service';
 import { RenderService } from './clips/render-service';
 import { ContentTypeService } from './content/service';
+import { WindowsFilePicker, type FilePicker } from './recordings/file-picker';
 
 export interface Services {
   runner: JobRunner;
@@ -31,6 +32,8 @@ export interface Services {
   assets: AssetService;
   /** Types de contenu et segmentation temporelle (étape 9). */
   contentTypes: ContentTypeService;
+  /** Fenêtre native de sélection de fichiers (import des enregistrements). */
+  filePicker: FilePicker;
 }
 
 export interface ServiceOptions {
@@ -40,6 +43,8 @@ export interface ServiceOptions {
    * Les tests injectent un faux modèle : aucun appel réel.
    */
   model?: EditorialModel | null;
+  /** Sélecteur de fichiers. Par défaut : fenêtre native de Windows. Les tests en injectent un faux. */
+  filePicker?: FilePicker;
 }
 
 /** Assemble les services partagés par l'API et les scripts CLI. */
@@ -103,6 +108,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
     editorMedia,
     assets,
     contentTypes,
+    filePicker: opts.filePicker ?? new WindowsFilePicker(),
   };
 }
 
