@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export * from './chunking';
+export * from './cuda';
 export * from './protocol';
 export * from './suspicion';
 export * from './worker-client';
