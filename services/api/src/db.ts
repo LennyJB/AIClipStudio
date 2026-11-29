@@ -980,6 +980,17 @@ export const MIGRATIONS: readonly Migration[] = [
       BEGIN SELECT RAISE(ABORT, 'content_corrections : journal en ajout seul'); END;
     `,
   },
+  {
+    // Fiabilité des traitements : progression DÉTAILLÉE persistée (piste en cours, périphérique
+    // réellement utilisé, vitesse, raison d'un repli CPU…), relue par l'interface après un
+    // rechargement. Valeur facultative : les traitements existants restent valides (NULL).
+    version: 12,
+    name: 'job_progress_detail',
+    sql: `
+      ALTER TABLE jobs ADD COLUMN progress_detail_json TEXT
+        CHECK (progress_detail_json IS NULL OR json_valid(progress_detail_json));
+    `,
+  },
 ];
 
 export function openDatabase(

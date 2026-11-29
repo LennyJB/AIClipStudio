@@ -22,6 +22,7 @@ import type { DerivativeService } from '../derivatives/service';
 import type { JobHandler, JobHandlerContext, JobRunner } from '../jobs/runner';
 import { JobRepository, RecordingRepository, type JobDto } from '../recordings/repository';
 import { toAbs } from '../storage/paths';
+import { TranscriptionProgressTracker } from './progress';
 import { TranscriptionRepository, type TranscriptionDto } from './repository';
 
 /** À incrémenter si la logique de découpage/attribution change : invalide la réutilisation. */
@@ -39,6 +40,12 @@ export const TranscribeRequestSchema = z
       .optional(),
     /** Retranscrire même si une transcription identique existe déjà. */
     force: z.boolean().optional(),
+    /**
+     * Pistes à transcrire (index audio). Absent : politique par défaut (voix séparées, sinon le
+     * mix). Permet de (re)transcrire UNIQUEMENT les pistes nécessaires, par exemple après une
+     * correction des rôles, sans toucher aux transcriptions valides des autres pistes.
+     */
+    audioIndexes: z.array(z.number().int().min(0).max(63)).min(1).max(16).optional(),
   })
   .strict();
 export type TranscribeRequest = z.infer<typeof TranscribeRequestSchema>;
@@ -159,7 +166,18 @@ export class TranscriptionService {
     const rec = this.recordings.get(recordingId);
     const src = this.recordings.getSource(recordingId);
     if (!rec || !src) throw new AppError('NOT_FOUND', 'Enregistrement introuvable');
-    const tracks = selectTranscriptionTracks(rec.audioTracks);
+    let tracks = selectTranscriptionTracks(rec.audioTracks);
+    if (req.audioIndexes) {
+      const wanted = [...new Set(req.audioIndexes)].sort((a, b) => a - b);
+      const missing = wanted.filter((i) => !rec.audioTracks.some((t) => t.audioIndex === i));
+      if (missing.length) {
+        throw new AppError(
+          'VALIDATION_FAILED',
+          `Piste(s) inexistante(s) dans cet enregistrement : ${missing.map((i) => i + 1).join(', ')}`,
+        );
+      }
+      tracks = rec.audioTracks.filter((t) => wanted.includes(t.audioIndex));
+    }
     if (!tracks.length)
       throw new AppError('MEDIA_UNSUPPORTED', 'Aucune piste de voix ou de mix à transcrire');
     const { model, params } = await this.params(rec.gameId, req);
@@ -364,6 +382,17 @@ export class TranscriptionService {
     pending: TranscriptionDto[],
   ) {
     const p = { recordingId };
+    // Progression MESURÉE et persistée avec le traitement (relue après un rechargement).
+    const tracker = new TranscriptionProgressTracker(
+      pending.map((t) => ({
+        audioIndex: t.audioIndex,
+        transcriptionId: t.id,
+        checkpointMs: t.checkpointMs,
+        completed: false,
+      })),
+    );
+    const report = () => hctx.reportProgress(tracker.ratio(), tracker.detail());
+    report();
 
     // 1. Audio d'entrée : WAV 16 kHz du cache (produit si absent), protégé pendant le traitement.
     const audio = await this.derivatives.ensureAudio(
@@ -373,7 +402,10 @@ export class TranscriptionService {
       null,
       {
         signal: hctx.signal,
-        reportProgress: (r) => hctx.reportProgress(r * 0.05),
+        reportProgress: (r) => {
+          tracker.audioProgress(r);
+          report();
+        },
         logContext: { jobId: job.id },
       },
     );
@@ -393,11 +425,14 @@ export class TranscriptionService {
       }
     });
 
-    // Progression : durée des pistes terminées dans ce traitement + position dans la piste en cours.
-    const totalMs = audio.reduce((s, a) => s + (a.durationMs ?? 0), 0) || 1;
-    let doneMs = 0;
-    const progress = (positionInTrackMs: number) =>
-      hctx.reportProgress(0.05 + 0.95 * Math.min(1, (doneMs + positionInTrackMs) / totalMs));
+    tracker.setDurations(
+      audio.map((a, i) => ({
+        audioIndex: pending[i]!.audioIndex,
+        durationMs: a.durationMs ?? null,
+      })),
+    );
+    tracker.modelLoading();
+    report();
 
     // 2. Worker : un seul chargement du modèle pour toutes les pistes du traitement.
     const first = pending[0]!;
@@ -413,6 +448,10 @@ export class TranscriptionService {
       });
       const ready = worker.ready!;
       initFallbackError = ready.fallback?.error ?? null;
+      // Périphérique RÉEL : celui du modèle chargé et vérifié par le worker, jamais le GPU
+      // simplement détecté. La raison d'un repli est conservée telle quelle.
+      tracker.setDevice(ready.device, ready.computeType, ready.fallback?.error ?? null);
+      report();
       this.ctx.log.info(
         {
           jobId: job.id,
@@ -441,6 +480,8 @@ export class TranscriptionService {
         'Échec CUDA (arrêt du worker) : bascule sur CPU',
       );
       await startWorker('cpu');
+      tracker.setDevice('cpu', worker!.ready!.computeType, reason);
+      report();
       return reason;
     };
 
@@ -462,6 +503,8 @@ export class TranscriptionService {
           );
           await startWorker('cpu');
           initFallbackError = `Arrêt du worker au chargement : ${stderr.slice(-500)}`;
+          tracker.setDevice('cpu', worker!.ready!.computeType, initFallbackError);
+          report();
         } else throw err;
       }
 
@@ -479,6 +522,8 @@ export class TranscriptionService {
           audioDurationMs: durationMs,
           modelLoadMs: ready.loadMs,
         });
+        tracker.startTrack(t.audioIndex);
+        report();
         try {
           await this.transcribeTrack(t.id, wavPath, durationMs, params, hctx.signal, {
             worker: () => worker!,
@@ -488,11 +533,19 @@ export class TranscriptionService {
               initFallbackError = null;
               return e;
             },
-            onProgress: (positionInTrackMs) => progress(positionInTrackMs),
+            onProgress: (positionInTrackMs) => {
+              tracker.position(t.audioIndex, positionInTrackMs);
+              report();
+            },
+            onBlock: (device, computeType, fallbackError) => {
+              tracker.setDevice(device, computeType, fallbackError);
+              report();
+            },
             jobId: job.id,
           });
           this.repo.complete(t.id);
-          doneMs += durationMs;
+          tracker.completeTrack(t.audioIndex);
+          report();
           this.ctx.log.info(
             { jobId: job.id, transcription: this.summary(t.id) },
             'Piste transcrite',
@@ -502,6 +555,8 @@ export class TranscriptionService {
           throw err;
         }
       }
+      tracker.finish();
+      hctx.reportProgress(1, tracker.detail());
     } finally {
       await (worker as WhisperWorker | null)?.close();
     }
@@ -519,6 +574,8 @@ export class TranscriptionService {
       takeInitFallback: () => string | null;
       /** Position atteinte dans la piste (ms source). */
       onProgress: (positionInTrackMs: number) => void;
+      /** Bloc enregistré : périphérique réellement utilisé et éventuel repli. */
+      onBlock: (device: 'cuda' | 'cpu', computeType: string, fallbackError: string | null) => void;
       jobId: string;
     },
   ) {
@@ -601,6 +658,7 @@ export class TranscriptionService {
         },
         'Bloc transcrit',
       );
+      h.onBlock(result.device, result.computeType, result.fallbacks[0]?.error ?? crashFallback);
       h.onProgress(block.coreEndMs);
     }
   }

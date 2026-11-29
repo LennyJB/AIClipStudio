@@ -365,6 +365,139 @@ describe.skipIf(!enabled)('Transcription (worker simulé)', () => {
     });
   });
 
+  describe('suivi et contrôle des traitements', () => {
+    const jobsList = async (query = '') =>
+      (await app.inject({ method: 'GET', url: `/api/jobs${query}` })).json<{
+        jobs: (JobDto & { fileName: string | null; retryable: boolean })[];
+        running: Record<string, string | null>;
+      }>();
+
+    it('progression détaillée persistée : piste en cours, périphérique réel, vitesse mesurée', async () => {
+      // Blocs lents (6 × 500 ms) : l'écriture de la progression est limitée à une par seconde.
+      scenario({ cuda: true, delayMs: 500, tracks: { '0': boundaryPhrases() } });
+      await setup({ WHISPER_CHUNK_SEC: '600' });
+      const rec = await importFile(fx.longMkv);
+      const { body } = await transcribe(rec.id);
+      const jobId = body.job!.id;
+      await waitFor(async () => {
+        const j = await getJob(jobId);
+        return j.status === 'running' && (j.progressDetail?.tracks[0]?.positionMs ?? 0) >= 10 * MIN;
+      });
+      // Relu depuis la base, comme après un rechargement de la page.
+      const live = await getJob(jobId);
+      expect(live.status).toBe('running');
+      expect(live.progressDetail).toMatchObject({
+        kind: 'transcription',
+        stage: 'transcribe',
+        currentAudioIndex: 0,
+        device: 'cuda',
+        computeType: 'float16',
+        fallbackReason: null,
+        fallbackHint: null,
+      });
+      expect(live.progressDetail!.tracks[0]).toMatchObject({
+        audioIndex: 0,
+        durationMs: 60 * MIN,
+        status: 'running',
+      });
+      expect(live.progress).toBeGreaterThan(0.05);
+      // Le centre des traitements montre le traitement actif en premier, avec son fichier.
+      const center = await jobsList();
+      expect(center.jobs[0]).toMatchObject({ id: jobId, status: 'running', retryable: true });
+      expect(center.jobs[0]!.fileName).toBe(rec.fileName);
+      expect(center.running.heavy).toBe(jobId);
+
+      await services.runner.idle();
+      const done = await getJob(jobId);
+      expect(done.progress).toBe(1);
+      expect(done.progressDetail).toMatchObject({ stage: 'done', currentAudioIndex: null });
+      expect(done.progressDetail!.tracks[0]).toMatchObject({
+        status: 'completed',
+        positionMs: 60 * MIN,
+      });
+      expect(done.progressDetail!.processedAudioMs).toBe(60 * MIN);
+      expect((await jobsList('?status=running,queued')).jobs).toEqual([]);
+    });
+
+    it('repli CPU : raison exacte et explication dans la progression, jamais « GPU »', async () => {
+      scenario({
+        cuda: true,
+        loadFailsOnCuda: 'Library cublas64_12.dll is not found or cannot be loaded',
+        tracks: { '1': [{ startMs: 500, endMs: 900, text: 'ok' }] },
+      });
+      await setup();
+      const rec = await importFile(fx.obsMkv);
+      const { body } = await transcribe(rec.id);
+      await services.runner.idle();
+      const d = (await getJob(body.job!.id)).progressDetail!;
+      expect(d.device).toBe('cpu');
+      expect(d.fallbackReason).toContain('cublas64_12.dll');
+      expect(d.fallbackHint!.summary).toMatch(/cuBLAS/);
+      expect(d.fallbackHint!.fix).toContain('requirements-gpu.txt');
+    });
+
+    it('relance d’un traitement annulé : nouveau traitement, reprise au point de contrôle', async () => {
+      scenario({ delayMs: 150, tracks: { '0': boundaryPhrases() } });
+      await setup({ WHISPER_CHUNK_SEC: '600' });
+      const rec = await importFile(fx.longMkv);
+      const first = (await transcribe(rec.id)).body.job!;
+      await waitFor(
+        async () => ((await list(rec.id)).transcriptions[0]?.checkpointMs ?? 0) >= 10 * MIN,
+      );
+      // Un traitement en cours ne se « relance » pas.
+      const busy = await app.inject({ method: 'POST', url: `/api/jobs/${first.id}/retry` });
+      expect(busy.statusCode).toBe(409);
+      await app.inject({ method: 'POST', url: `/api/jobs/${first.id}/cancel` });
+      await services.runner.idle();
+      const cancelled = (await list(rec.id)).transcriptions[0]!;
+      expect(cancelled.status).toBe('cancelled');
+      expect((await getJob(first.id)).status).toBe('cancelled');
+
+      const retry = await app.inject({ method: 'POST', url: `/api/jobs/${first.id}/retry` });
+      expect(retry.statusCode).toBe(202);
+      const second = retry.json<{ job: JobDto }>().job;
+      expect(second.id).not.toBe(first.id);
+      expect(second.targetKey).toBe(first.targetKey);
+      await services.runner.idle();
+      // Même transcription, reprise (pas de nouvelle ligne), et historique conservé.
+      const after = (await list(rec.id)).transcriptions;
+      expect(after).toHaveLength(1);
+      expect(after[0]).toMatchObject({ id: cancelled.id, status: 'completed' });
+      expect((await getJob(first.id)).status).toBe('cancelled');
+      expect((await getJob(second.id)).progressDetail!.tracks[0]!.positionMs).toBe(60 * MIN);
+      // Un traitement réussi ne se relance pas.
+      expect(
+        (await app.inject({ method: 'POST', url: `/api/jobs/${second.id}/retry` })).statusCode,
+      ).toBe(409);
+    });
+
+    it('ne transcrit que les pistes demandées, sans toucher aux autres', async () => {
+      scenario({
+        tracks: {
+          '1': [{ startMs: 500, endMs: 1_800, text: 'micro' }],
+          '2': [{ startMs: 2_000, endMs: 3_000, text: 'discord' }],
+        },
+      });
+      await setup();
+      const rec = await importFile(fx.obsMkv);
+      await transcribe(rec.id, { audioIndexes: [2] });
+      await services.runner.idle();
+      let runs = (await list(rec.id)).transcriptions;
+      expect(runs.map((t) => t.audioIndex)).toEqual([2]);
+      const discordId = runs[0]!.id;
+      await transcribe(rec.id, { audioIndexes: [1] });
+      await services.runner.idle();
+      runs = (await list(rec.id)).transcriptions;
+      expect(runs.map((t) => t.audioIndex).sort()).toEqual([1, 2]);
+      // La piste Discord, valide, n'a pas été retranscrite.
+      expect(runs.find((t) => t.audioIndex === 2)!.id).toBe(discordId);
+      expect(commands().filter((c) => c.cmd === 'transcribe')).toHaveLength(2);
+      const bad = await transcribe(rec.id, { audioIndexes: [9] });
+      expect(bad.status).toBe(400);
+      expect(bad.body.error!.code).toBe('VALIDATION_FAILED');
+    });
+  });
+
   describe('GPU et CPU', () => {
     it('échec CUDA pendant l’inférence : repli CPU visible, jamais présenté comme GPU', async () => {
       scenario({
