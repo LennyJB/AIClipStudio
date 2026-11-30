@@ -71,14 +71,14 @@ describe('TracksPanel', () => {
     // Correction : la piste 3 était en fait le jeu.
     fireEvent.change(screen.getByLabelText('Rôle de la piste 3'), { target: { value: 'game' } });
     expect(screen.getByTestId('track-2').textContent).toContain('voix des joueurs en jeu');
-    // Rôles modifiés et non enregistrés : pas de transcription lancée sur l'ancienne configuration.
-    expect(screen.getByTestId('tracks-transcribe')).toHaveProperty('disabled', true);
+    // Rôles modifiés et non enregistrés : l'indication des pistes à transcrire disparaît.
+    expect(screen.queryByTestId('tracks-to-transcribe')).toBeNull();
     fireEvent.click(screen.getByTestId('tracks-confirm'));
     await waitFor(() => expect(confirm).toHaveBeenCalledWith('rec-1', ['mix', 'mic', 'game']));
     expect(onChange).toHaveBeenCalledWith(recording);
   });
 
-  it('transcrit seulement les pistes de voix manquantes après confirmation', async () => {
+  it('signale les pistes de voix à transcrire, sans lancer de transcription', async () => {
     vi.spyOn(api, 'tracks').mockResolvedValue({
       tracks: [
         track({
@@ -93,25 +93,14 @@ describe('TracksPanel', () => {
       toTranscribe: [0],
       unconfirmed: [],
     });
-    vi.spyOn(api, 'transcriptionConfig').mockResolvedValue({
-      defaultModel: 'large-v3-turbo',
-      modelChoices: ['large-v3-turbo'],
-      device: 'auto',
-      language: 'auto',
-    });
-    const start = vi
-      .spyOn(api, 'startTranscription')
-      .mockResolvedValue({ status: 'pending', job: null });
+    const start = vi.spyOn(api, 'startTranscription');
     render(<TracksPanel recording={recording} onRecordingChange={vi.fn()} />);
-    const button = await screen.findByTestId('tracks-transcribe');
-    expect(button.textContent).toContain('Micro 1');
-    expect(screen.queryByTestId('tracks-unconfirmed')).toBeNull();
-    fireEvent.click(button);
-    await waitFor(() => expect(start).toHaveBeenCalledWith('rec-1', 'large-v3-turbo'));
-    expect(await screen.findByRole('status')).toHaveProperty(
-      'textContent',
-      expect.stringContaining('ne sont pas retranscrites'),
-    );
+    const info = await screen.findByTestId('tracks-to-transcribe');
+    expect(info.textContent).toContain('Micro (piste 1)');
+    expect(info.textContent).toContain('depuis « Transcription »');
+    // Aucun bouton de transcription dans ce panneau : un seul endroit pour la lancer.
+    expect(screen.queryByRole('button', { name: /Transcrire/ })).toBeNull();
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('écoute d’une piste : extraction attendue puis lecteur local', async () => {

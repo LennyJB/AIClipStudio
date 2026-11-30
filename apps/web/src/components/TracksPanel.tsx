@@ -194,22 +194,6 @@ export function TracksPanel({ recording, onRecordingChange, pollMs = 1000 }: Pro
     }
   };
 
-  const transcribeMissing = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const cfg = await api.transcriptionConfig();
-      await api.startTranscription(recording.id, cfg.defaultModel);
-      setNotice(
-        'Transcription lancée : les pistes déjà transcrites avec les mêmes réglages ne sont pas retranscrites. Suivi dans « Transcription ».',
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <section className="card tracks-panel" aria-label="Pistes audio" data-testid="tracks-panel">
       <h2>Pistes audio</h2>
@@ -285,6 +269,16 @@ export function TracksPanel({ recording, onRecordingChange, pollMs = 1000 }: Pro
           ))}
         </ol>
       )}
+      {toTranscribe.length > 0 && !changed && (
+        <p className="small" data-testid="tracks-to-transcribe">
+          Pistes de voix pas encore transcrites :{' '}
+          {toTranscribe
+            .map((i) => `${ROLE_LABEL[roles[i] ?? 'unknown'] ?? 'piste'} (piste ${i + 1})`)
+            .join(', ')}
+          . Lancez-les depuis « Transcription » ci-dessous : les pistes déjà transcrites avec le
+          même modèle et les mêmes réglages ne sont pas refaites.
+        </p>
+      )}
       {tracks && (
         <div className="toolbar">
           <button
@@ -296,21 +290,6 @@ export function TracksPanel({ recording, onRecordingChange, pollMs = 1000 }: Pro
           >
             {changed ? 'Enregistrer et confirmer les rôles' : 'Confirmer les rôles'}
           </button>
-          {toTranscribe.length > 0 && (
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={busy || changed}
-              onClick={() => void transcribeMissing()}
-              data-testid="tracks-transcribe"
-            >
-              Transcrire les pistes de voix manquantes (
-              {toTranscribe
-                .map((i) => `${ROLE_LABEL[roles[i] ?? 'unknown'] ?? 'piste'} ${i + 1}`)
-                .join(', ')}
-              )
-            </button>
-          )}
         </div>
       )}
     </section>
