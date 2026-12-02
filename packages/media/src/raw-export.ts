@@ -11,6 +11,10 @@
  *  - `-avoid_negative_ts make_zero` : le fichier commence à 0.
  * Le début réel est donc ≤ au début demandé ; il est mesuré et renvoyé.
  *
+ * Plusieurs pistes son : trois passes (coupe tout copiée → mixage du son seul → assemblage
+ * copié), chacune sans mélange de filtre, de copie et de coupe (blocage de FFmpeg 9.1 sous
+ * Windows sinon).
+ *
  * Lecture seule de l'original, sans shell ; sortie limitée au dossier autorisé.
  */
 import { rename, rm } from 'node:fs/promises';
@@ -46,7 +50,29 @@ export interface RawExportResult {
 
 const sec = (ms: number) => (ms / 1000).toFixed(3);
 
-/** Arguments FFmpeg (exposés pour les tests). */
+/** Coupe (commune aux deux variantes) : début sur image clé, horodatages d'origine, fin absolue. */
+function cutArgs(i: {
+  inputPath: string;
+  startMs: number;
+  endMs: number;
+  formatStartSec?: number;
+}) {
+  // Avec -copyts, -to est un horodatage ABSOLU du fichier : on y ajoute son début (MPEG-TS).
+  const end = (i.endMs / 1000 + (i.formatStartSec ?? 0)).toFixed(3);
+  return ['-noaccurate_seek', '-ss', sec(i.startMs), '-copyts', '-i', i.inputPath, '-to', end];
+}
+
+const HEAD = ['-nostdin', '-hide_banner', '-v', 'warning', '-y'];
+const TAIL = ['-sn', '-dn', '-map_metadata', '-1'];
+
+/**
+ * Arguments FFmpeg de la COUPE (exposés pour les tests).
+ *  - une piste : MP4 final directement (vidéo copiée, son ré-encodé en AAC) ;
+ *  - plusieurs pistes : Matroska intermédiaire, TOUT copié (vidéo et pistes son autorisées),
+ *    sans aucun filtre. Le mixage se fait ensuite, sur ce fichier déjà coupé.
+ * Filtre + copie + coupe dans un même FFmpeg bloque avec FFmpeg 9.1 sous Windows (constaté en
+ * CI) : chaque passe ne fait donc qu'une seule de ces choses.
+ */
 export function rawExportArgs(i: {
   inputPath: string;
   outputPath: string;
@@ -56,57 +82,68 @@ export function rawExportArgs(i: {
   /** Début des horodatages du fichier (s) : non nul en MPEG-TS (≈ 1,4 s). */
   formatStartSec?: number;
 }): string[] {
-  const n = i.audioIndexes.length;
-  // Fin ABSOLUE dans l'original (horodatages conservés par -copyts).
-  const end = (i.endMs / 1000 + (i.formatStartSec ?? 0)).toFixed(3);
-  // Mixage : chaque piste est bornée DANS le filtre (atrim) pour que le mixage se termine de
-  // lui-même. Sans cela, FFmpeg récent (≥ 7) peut attendre indéfiniment un filtre qui ne
-  // s'arrête qu'à la limite de sortie (-to) — constaté avec FFmpeg 9.1 sous Windows.
-  const audio =
-    n === 1
-      ? ['-map', `0:a:${i.audioIndexes[0]}`]
-      : [
-          '-filter_complex',
-          `${i.audioIndexes.map((a, k) => `[0:a:${a}]atrim=end=${end}[t${k}]`).join(';')};` +
-            `${i.audioIndexes.map((_, k) => `[t${k}]`).join('')}amix=inputs=${n}:duration=longest:dropout_transition=0:normalize=0[mix]`,
-          '-map',
-          '[mix]',
-        ];
+  const audio = i.audioIndexes.flatMap((a) => ['-map', `0:a:${a}`]);
+  const single = i.audioIndexes.length === 1;
   return [
-    '-nostdin',
-    '-hide_banner',
-    '-v',
-    'warning',
-    '-y',
-    '-noaccurate_seek',
-    '-ss',
-    sec(i.startMs),
-    '-copyts',
-    '-i',
-    i.inputPath,
-    // Avec -copyts, -to est un horodatage ABSOLU du fichier : on y ajoute son début.
-    '-to',
-    end,
+    ...HEAD,
+    ...cutArgs(i),
     '-map',
     '0:v:0',
+    ...audio,
     '-c:v',
     'copy',
-    ...audio,
+    ...(single ? ['-c:a', 'aac', '-b:a', '192k'] : ['-c:a', 'copy']),
+    ...TAIL,
+    '-avoid_negative_ts',
+    'make_zero',
+    ...(single ? ['-movflags', '+faststart', '-f', 'mp4'] : ['-f', 'matroska']),
+    i.outputPath,
+  ];
+}
+
+/** Mixage des pistes son du fichier coupé (son seul, AAC) : aucune coupe, aucune copie. */
+export function rawMixArgs(cutPath: string, tracks: number, outputPath: string): string[] {
+  const inputs = Array.from({ length: tracks }, (_, k) => `[0:a:${k}]`).join('');
+  return [
+    ...HEAD,
+    '-i',
+    cutPath,
+    '-filter_complex',
+    `${inputs}amix=inputs=${tracks}:duration=longest:dropout_transition=0:normalize=0[mix]`,
+    '-map',
+    '[mix]',
+    '-vn',
     '-c:a',
     'aac',
     '-b:a',
     '192k',
-    '-sn',
-    '-dn',
-    '-map_metadata',
-    '-1',
-    '-avoid_negative_ts',
-    'make_zero',
+    ...TAIL,
+    '-f',
+    'mp4',
+    outputPath,
+  ];
+}
+
+/** Assemblage final : image du fichier coupé + son mixé, tout copié. */
+export function rawMuxArgs(cutPath: string, mixPath: string, outputPath: string): string[] {
+  return [
+    ...HEAD,
+    '-i',
+    cutPath,
+    '-i',
+    mixPath,
+    '-map',
+    '0:v:0',
+    '-map',
+    '1:a:0',
+    '-c',
+    'copy',
+    ...TAIL,
     '-movflags',
     '+faststart',
     '-f',
     'mp4',
-    i.outputPath,
+    outputPath,
   ];
 }
 
@@ -139,52 +176,71 @@ export async function exportRawClip(i: RawExportInput): Promise<RawExportResult>
   }
   assertSafeOutputPath(i.outputPath, i.allowedDir, i.inputPath);
   const formatStartSec = await formatStart(i.ffprobePath, i.inputPath);
-  // Écriture dans un fichier temporaire du même dossier, puis renommage : jamais de fichier
+  // Écriture dans des fichiers temporaires du même dossier, puis renommage : jamais de fichier
   // final à moitié écrit.
-  const tmp = path.join(path.dirname(i.outputPath), `.${path.basename(i.outputPath)}.part`);
-  // Délai de sécurité : une copie sans ré-encodage est rapide ; un FFmpeg bloqué ne doit
-  // jamais immobiliser la file de traitements. Annulation externe toujours prise en compte.
+  const dir = path.dirname(i.outputPath);
+  const base = path.basename(i.outputPath);
+  const tmp = path.join(dir, `.${base}.part`);
+  const cut = path.join(dir, `.${base}.coupe.part`);
+  const mix = path.join(dir, `.${base}.son.part`);
+  const cleanup = () =>
+    Promise.all([tmp, cut, mix].map((f) => rm(f, { force: true }))).then(() => undefined);
+  // Délai de sécurité (toutes passes confondues) : une copie sans ré-encodage est rapide ; un
+  // FFmpeg bloqué ne doit jamais immobiliser la file de traitements. Annulation externe toujours
+  // prise en compte.
   const limitMs = rawExportTimeoutMs(i.endMs - i.startMs);
   const watchdog = new AbortController();
   const timer = setTimeout(() => watchdog.abort('timeout'), limitMs);
   const onAbort = () => watchdog.abort(i.signal?.reason);
   i.signal?.addEventListener('abort', onAbort, { once: true });
   if (i.signal?.aborted) watchdog.abort(i.signal.reason);
-  let r;
-  try {
-    r = await runProcess(i.ffmpegPath, rawExportArgs({ ...i, outputPath: tmp, formatStartSec }), {
-      signal: watchdog.signal,
-    });
-  } catch (err) {
-    clearTimeout(timer);
-    i.signal?.removeEventListener('abort', onAbort);
-    await rm(tmp, { force: true });
-    if (isSpawnNotFound(err))
-      throw new AppError('TOOL_MISSING', `FFmpeg introuvable (${i.ffmpegPath})`);
-    throw err;
-  }
-  clearTimeout(timer);
-  i.signal?.removeEventListener('abort', onAbort);
-  if (r.aborted) {
-    await rm(tmp, { force: true });
-    if (watchdog.signal.reason === 'timeout' && !i.signal?.aborted) {
+
+  const step = async (args: string[]) => {
+    let r;
+    try {
+      r = await runProcess(i.ffmpegPath, args, { signal: watchdog.signal });
+    } catch (err) {
+      if (isSpawnNotFound(err))
+        throw new AppError('TOOL_MISSING', `FFmpeg introuvable (${i.ffmpegPath})`);
+      throw err;
+    }
+    if (r.aborted) {
+      if (watchdog.signal.reason === 'timeout' && !i.signal?.aborted) {
+        throw new AppError(
+          'MEDIA_EXTRACT_FAILED',
+          `Export interrompu : FFmpeg n’a pas terminé en ${Math.round(limitMs / 1000)} s`,
+          // Diagnostic interne (journaux, tests) : jamais renvoyé tel quel au client.
+          { details: { stderrTail: r.stderrTail.slice(-4000) } },
+        );
+      }
+      throw new AppError('CANCELLED', 'Export annulé');
+    }
+    if (r.exitCode !== 0) {
+      // Les messages de FFmpeg peuvent contenir des chemins : jamais relayés tels quels.
       throw new AppError(
         'MEDIA_EXTRACT_FAILED',
-        `Export interrompu : FFmpeg n’a pas terminé en ${Math.round(limitMs / 1000)} s`,
-        // Diagnostic interne (journaux, tests) : jamais renvoyé tel quel au client.
-        { details: { stderrTail: r.stderrTail.slice(-4000) } },
+        'Export impossible (le codec vidéo de l’original ne peut peut-être pas être copié en MP4)',
       );
     }
-    throw new AppError('CANCELLED', 'Export annulé');
+  };
+
+  try {
+    if (i.audioIndexes.length === 1) {
+      await step(rawExportArgs({ ...i, outputPath: tmp, formatStartSec }));
+    } else {
+      await step(rawExportArgs({ ...i, outputPath: cut, formatStartSec }));
+      await step(rawMixArgs(cut, i.audioIndexes.length, mix));
+      await step(rawMuxArgs(cut, mix, tmp));
+    }
+  } catch (err) {
+    await cleanup();
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    i.signal?.removeEventListener('abort', onAbort);
   }
-  if (r.exitCode !== 0) {
-    await rm(tmp, { force: true });
-    // Les messages de FFmpeg peuvent contenir des chemins : jamais relayés tels quels.
-    throw new AppError(
-      'MEDIA_EXTRACT_FAILED',
-      'Export impossible (le codec vidéo de l’original ne peut peut-être pas être copié en MP4)',
-    );
-  }
+  await rm(cut, { force: true });
+  await rm(mix, { force: true });
   const info = await probeMedia(i.ffprobePath, tmp);
   const durationMs = Math.round((info.durationSec ?? 0) * 1000);
   if (durationMs <= 0 || !info.video) {
