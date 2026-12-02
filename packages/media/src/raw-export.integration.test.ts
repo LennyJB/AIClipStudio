@@ -115,6 +115,7 @@ describe.skipIf(!enabled)('export brut (FFmpeg réel)', () => {
       const src = sources[kind]!;
       const before = sha(src);
       const output = path.join(out, `brut-${kind}.mp4`);
+      const t0 = Date.now();
       const r = await exportRawClip({
         ffmpegPath: FFMPEG,
         ffprobePath: FFPROBE,
@@ -124,7 +125,12 @@ describe.skipIf(!enabled)('export brut (FFmpeg réel)', () => {
         startMs: 6500,
         endMs: 12_000,
         audioIndexes: [0, 1],
+      }).catch((err: unknown) => {
+        // Diagnostic visible dans le journal de la CI (blocage constaté avec FFmpeg 9.1 sous Windows).
+        console.error('export brut en échec', kind, Date.now() - t0, 'ms', err);
+        throw err;
       });
+      console.warn('export brut', kind, Date.now() - t0, 'ms');
       // Copie directe : début ≤ au début demandé (image clé), fin respectée.
       expect(r.actualStartMs).toBeLessThanOrEqual(6500);
       expect(r.actualStartMs).toBeGreaterThanOrEqual(0);
@@ -149,7 +155,8 @@ describe.skipIf(!enabled)('export brut (FFmpeg réel)', () => {
       expect(Math.abs(flash! - (8 - r.actualStartMs / 1000))).toBeLessThan(0.15);
       expect(sha(src)).toBe(before);
       expect(readdirSync(out).some((f) => f.endsWith('.part'))).toBe(false);
-    });
+      // Délai assez long pour que le délai de sécurité de l'export (et son diagnostic) s'exprime.
+    }, 150_000);
   }
 
   it('piste unique : exportée seule ; aucune piste autorisée, sortie hors du dossier ou bornes invalides : refus', async () => {

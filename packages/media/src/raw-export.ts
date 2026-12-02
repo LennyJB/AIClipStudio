@@ -76,7 +76,7 @@ export function rawExportArgs(i: {
     '-nostdin',
     '-hide_banner',
     '-v',
-    'error',
+    'warning',
     '-y',
     '-noaccurate_seek',
     '-ss',
@@ -171,6 +171,8 @@ export async function exportRawClip(i: RawExportInput): Promise<RawExportResult>
       throw new AppError(
         'MEDIA_EXTRACT_FAILED',
         `Export interrompu : FFmpeg n’a pas terminé en ${Math.round(limitMs / 1000)} s`,
+        // Diagnostic interne (journaux, tests) : jamais renvoyé tel quel au client.
+        { details: { stderrTail: r.stderrTail.slice(-4000) } },
       );
     }
     throw new AppError('CANCELLED', 'Export annulé');
