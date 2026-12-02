@@ -20,7 +20,9 @@ describe('export brut : arguments FFmpeg', () => {
     expect(a).toEqual(expect.arrayContaining(['0:a:0', '0:a:2', '-c:a', 'copy', 'matroska']));
     const m = rawMixArgs('coupe.mkv', 2, 'son.m4a');
     expect(m[m.indexOf('-filter_complex') + 1]).toBe(
-      '[0:a:0][0:a:1]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[mix]',
+      '[0:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[n0];' +
+        '[0:a:1]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[n1];' +
+        '[n0][n1]amix=inputs=2:duration=longest:normalize=0[mix]',
     );
     expect(m).not.toContain('-ss');
     expect(m).not.toContain('-to');

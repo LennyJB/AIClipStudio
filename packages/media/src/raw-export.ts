@@ -101,15 +101,25 @@ export function rawExportArgs(i: {
   ];
 }
 
-/** Mixage des pistes son du fichier coupé (son seul, AAC) : aucune coupe, aucune copie. */
+/**
+ * Mixage des pistes son du fichier coupé (son seul, AAC) : aucune coupe, aucune copie.
+ * Même forme que le mixage du rendu (éprouvé sous Windows) : chaque piste est d'abord ramenée à
+ * un format commun (48 kHz, stéréo, flottant), puis mixée sans `dropout_transition` (le mixage
+ * direct de pistes de formats différents, avec `dropout_transition=0`, bloquait FFmpeg 9.1 sous
+ * Windows sans aucun message).
+ */
 export function rawMixArgs(cutPath: string, tracks: number, outputPath: string): string[] {
-  const inputs = Array.from({ length: tracks }, (_, k) => `[0:a:${k}]`).join('');
+  const norm = Array.from(
+    { length: tracks },
+    (_, k) => `[0:a:${k}]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[n${k}]`,
+  ).join(';');
+  const inputs = Array.from({ length: tracks }, (_, k) => `[n${k}]`).join('');
   return [
     ...HEAD,
     '-i',
     cutPath,
     '-filter_complex',
-    `${inputs}amix=inputs=${tracks}:duration=longest:dropout_transition=0:normalize=0[mix]`,
+    `${norm};${inputs}amix=inputs=${tracks}:duration=longest:normalize=0[mix]`,
     '-map',
     '[mix]',
     '-vn',
