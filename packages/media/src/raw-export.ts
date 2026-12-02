@@ -195,7 +195,8 @@ export async function exportRawClip(i: RawExportInput): Promise<RawExportResult>
   i.signal?.addEventListener('abort', onAbort, { once: true });
   if (i.signal?.aborted) watchdog.abort(i.signal.reason);
 
-  const step = async (args: string[]) => {
+  const step = async (name: string, args: string[]) => {
+    const t0 = Date.now();
     let r;
     try {
       r = await runProcess(i.ffmpegPath, args, { signal: watchdog.signal });
@@ -210,7 +211,13 @@ export async function exportRawClip(i: RawExportInput): Promise<RawExportResult>
           'MEDIA_EXTRACT_FAILED',
           `Export interrompu : FFmpeg n’a pas terminé en ${Math.round(limitMs / 1000)} s`,
           // Diagnostic interne (journaux, tests) : jamais renvoyé tel quel au client.
-          { details: { stderrTail: r.stderrTail.slice(-4000) } },
+          {
+            details: {
+              step: name,
+              elapsedMs: Date.now() - t0,
+              stderrTail: r.stderrTail.slice(-4000),
+            },
+          },
         );
       }
       throw new AppError('CANCELLED', 'Export annulé');
@@ -226,11 +233,11 @@ export async function exportRawClip(i: RawExportInput): Promise<RawExportResult>
 
   try {
     if (i.audioIndexes.length === 1) {
-      await step(rawExportArgs({ ...i, outputPath: tmp, formatStartSec }));
+      await step('export', rawExportArgs({ ...i, outputPath: tmp, formatStartSec }));
     } else {
-      await step(rawExportArgs({ ...i, outputPath: cut, formatStartSec }));
-      await step(rawMixArgs(cut, i.audioIndexes.length, mix));
-      await step(rawMuxArgs(cut, mix, tmp));
+      await step('coupe', rawExportArgs({ ...i, outputPath: cut, formatStartSec }));
+      await step('mixage', rawMixArgs(cut, i.audioIndexes.length, mix));
+      await step('assemblage', rawMuxArgs(cut, mix, tmp));
     }
   } catch (err) {
     await cleanup();

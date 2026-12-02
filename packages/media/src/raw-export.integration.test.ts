@@ -124,6 +124,11 @@ describe.skipIf(!enabled)('export brut (FFmpeg réel)', () => {
         startMs: 6500,
         endMs: 12_000,
         audioIndexes: [0, 1],
+      }).catch((err: unknown) => {
+        // Diagnostic dans le journal de la CI (blocage constaté avec FFmpeg 9.1 sous Windows) :
+        // passe bloquée, durée, messages de FFmpeg.
+        console.error('export brut en échec', kind, JSON.stringify(err), err);
+        throw err;
       });
       // Copie directe : début ≤ au début demandé (image clé), fin respectée.
       expect(r.actualStartMs).toBeLessThanOrEqual(6500);
@@ -149,7 +154,8 @@ describe.skipIf(!enabled)('export brut (FFmpeg réel)', () => {
       expect(Math.abs(flash! - (8 - r.actualStartMs / 1000))).toBeLessThan(0.15);
       expect(sha(src)).toBe(before);
       expect(readdirSync(out).some((f) => f.endsWith('.part'))).toBe(false);
-    }, 60_000);
+      // Plus long que le délai de sécurité de l'export (87,5 s ici) : son diagnostic s'exprime.
+    }, 150_000);
   }
 
   it('piste unique : exportée seule ; aucune piste autorisée, sortie hors du dossier ou bornes invalides : refus', async () => {
