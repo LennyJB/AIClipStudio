@@ -10,7 +10,14 @@ import { ClipEditor } from './ClipEditor';
 import { ExportAudioPanel } from './ExportAudioPanel';
 import { DECISION_LABELS, errorMessage, RENDER_STATUS_LABELS } from './messages';
 
-export function ClipsPanel({ recordingId }: { recordingId: string }) {
+export function ClipsPanel({
+  recordingId,
+  refreshToken = 0,
+}: {
+  recordingId: string;
+  /** Change à chaque décision de la revue : la liste des propositions acceptées est relue. */
+  refreshToken?: number;
+}) {
   const [items, setItems] = useState<ClipListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
@@ -36,7 +43,7 @@ export function ClipsPanel({ recordingId }: { recordingId: string }) {
     return () => {
       alive = false;
     };
-  }, [recordingId]);
+  }, [recordingId, refreshToken]);
 
   const create = async (proposalId: string) => {
     setBusy(proposalId);

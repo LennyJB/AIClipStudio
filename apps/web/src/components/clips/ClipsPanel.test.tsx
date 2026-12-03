@@ -52,6 +52,19 @@ afterEach(() => {
 });
 
 describe('Liste des clips', () => {
+  it('relue après une décision de la revue : un moment accepté apparaît sans recharger la page', async () => {
+    const accepted = s.items;
+    s.items = [];
+    const view = render(<ClipsPanel recordingId={REC} refreshToken={0} />);
+    expect(
+      await screen.findByText('Aucune proposition acceptée : validez-en une dans la revue.'),
+    ).toBeTruthy();
+    s.items = accepted; // acceptation dans la revue
+    view.rerender(<ClipsPanel recordingId={REC} refreshToken={1} />);
+    expect(await screen.findByTestId('clip-p1')).toBeTruthy();
+    expect(screen.queryByText(/Aucune proposition acceptée/)).toBeNull();
+  });
+
   it('projets actifs, projets en lecture seule, dernier rendu ; création explicite d’un projet', async () => {
     render(<ClipsPanel recordingId={REC} />);
     const active = await screen.findByTestId('clip-p1');

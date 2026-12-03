@@ -7,6 +7,8 @@ import './review.css';
 interface Props {
   recordingId: string;
   pollMs?: number;
+  /** Une décision a changé (accepter, refuser, annuler…) : les autres panneaux se mettent à jour. */
+  onDecisionChanged?: () => void;
 }
 
 const FILTERS = [
@@ -22,7 +24,7 @@ const FILTERS = [
  * clips proposés et moments secondaires séparés, filtres par état, décision, écoute.
  * Raccourcis : J / K (suivante / précédente), A (accepter), R (refuser).
  */
-export function ReviewPanel({ recordingId, pollMs = 1000 }: Props) {
+export function ReviewPanel({ recordingId, pollMs = 1000, onDecisionChanged }: Props) {
   const [tier, setTier] = useState<'clip' | 'secondary'>('clip');
   // Tant que le créateur n'a pas choisi d'onglet, on ouvre celui qui contient des propositions.
   const tierChosen = useRef(false);
@@ -63,6 +65,12 @@ export function ReviewPanel({ recordingId, pollMs = 1000 }: Props) {
       cancelled = true;
     };
   }, [fetchList, onLoaded]);
+
+  /** Après une décision : liste relue ici, et les autres panneaux prévenus (liste des clips). */
+  const onChanged = useCallback(() => {
+    reload();
+    onDecisionChanged?.();
+  }, [reload, onDecisionChanged]);
 
   const items = useMemo(() => data?.items ?? [], [data]);
   const index = items.findIndex((i) => i.proposal.id === selected);
@@ -175,7 +183,7 @@ export function ReviewPanel({ recordingId, pollMs = 1000 }: Props) {
           key={selected}
           proposalId={selected}
           pollMs={pollMs}
-          onChanged={reload}
+          onChanged={onChanged}
           onOpenProposal={(pid, rid) => {
             setRunId(rid);
             setStatus('all');

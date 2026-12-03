@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api, type Recording } from '../api';
 import { formatDuration } from '../format';
 import { warningLabel } from './media-warnings';
@@ -58,6 +58,9 @@ export function Recordings() {
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // Compteur de décisions de la revue : fait relire la liste des clips (propositions acceptées).
+  const [decisions, setDecisions] = useState(0);
+  const onDecisionChanged = useCallback(() => setDecisions((n) => n + 1), []);
 
   useEffect(() => {
     api
@@ -131,8 +134,16 @@ export function Recordings() {
       {current && <TranscriptionPanel key={current.id} recording={current} />}
       {current && <ContentTypesPanel key={`content-${current.id}`} recording={current} />}
       {current && <AnalysisPanel key={`analysis-${current.id}`} recording={current} />}
-      {current && <ReviewPanel key={`review-${current.id}`} recordingId={current.id} />}
-      {current && <ClipsPanel key={`clips-${current.id}`} recordingId={current.id} />}
+      {current && (
+        <ReviewPanel
+          key={`review-${current.id}`}
+          recordingId={current.id}
+          onDecisionChanged={onDecisionChanged}
+        />
+      )}
+      {current && (
+        <ClipsPanel key={`clips-${current.id}`} recordingId={current.id} refreshToken={decisions} />
+      )}
     </>
   );
 }
