@@ -25,8 +25,10 @@ de les accepter ou de les refuser avec des motifs, et d'enregistrer chaque déci
   ou non) ;
 - la transcription autour du passage, avec la mise en place, la chute et la fin de la réaction
   repérées, et les pistes **non transmises à Claude** signalées ;
-- l'écoute du passage, plus 1,5 s de chaque côté, sur la piste « tout » par défaut (sinon le
-  micro), une autre piste au choix, avec des marqueurs
+- l'écoute du passage, plus 1,5 s de chaque côté : la piste « tout » par défaut ; sans elle, un
+  **mix d'écoute de toutes les pistes**, calculé dans le navigateur (somme alignée, réduite d'un
+  même facteur seulement si elle sature ; jamais enregistré, exporté ni envoyé) ; ou une piste au
+  choix ; avec des marqueurs
   cliquables ;
 - la **décision actuelle**, puis l'**historique**, dans deux sections séparées.
 
@@ -170,7 +172,7 @@ Ces vérifications ne bloquent pas l'étape 5. Elles s'ajoutent à celles des é
 | M1  | Parcours complet de la CLI `npm run review` sur un vrai enregistrement analysé                         |
 | M2  | Interface : lisibilité, ergonomie, raccourcis, _Ouvrir la proposition source_, _Réévaluer_, _Détacher_ |
 | M3  | Écoute dans le navigateur : son, déplacement dans l'extrait, marqueurs                                 |
-| M4  | Enregistrement sans piste « tout » : micro écouté par défaut, autre piste au choix                     |
+| M4  | Enregistrement sans piste « tout » : mix d'écoute par défaut, piste au choix                           |
 | M5  | `--force` sur un vrai stream : propositions déjà examinées bien reconnues, sans faux rapprochement     |
 | M6  | Ajustement éventuel des seuils (2 s, 50 %) et de la marge d'écoute (1,5 s)                             |
 | M7  | Redémarrage du serveur sous Windows avec des décisions en base                                         |

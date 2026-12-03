@@ -5,6 +5,7 @@ import {
   REJECT_REASONS as MEMORY_REASONS,
 } from '../../../../packages/memory/src/reasons';
 import { REJECT_REASON_LABELS, REJECT_REASONS } from '../api';
+import { encodeWavPcm16Mono, parseWavPcm16Mono } from '../audio/listen-mix';
 import { ReviewPanel } from './ReviewPanel';
 
 type Status = 'pending' | 'accepted' | 'rejected';
@@ -195,6 +196,14 @@ function mockApi() {
           });
         if (sub === '/events')
           return json({ events: history.filter((e) => e['proposalId'] === p.id) });
+        if (sub === '/audio' && !init?.method) {
+          // Extrait d'une piste : un seul échantillon, valeur propre à la piste (0,1 × (n + 1)).
+          const n = Number(u.searchParams.get('audioIndex'));
+          return new Response(
+            encodeWavPcm16Mono({ sampleRate: 48_000, samples: Float32Array.from([0.1 * (n + 1)]) }),
+            { status: 200, headers: { 'content-type': 'audio/wav' } },
+          );
+        }
         if (sub === '/audio' && init?.method === 'POST') {
           const body = JSON.parse(String(init.body ?? '{}')) as { audioIndex?: number };
           // Sans piste « Tout » : le serveur choisit le micro.
@@ -459,22 +468,39 @@ describe('ReviewPanel', () => {
     expect(ctx.textContent).toMatch(/fais-moi confiance non transmis à Claude/);
   });
 
-  it('écoute : piste « Tout » ; sans elle, le micro, puis une autre piste au choix', async () => {
+  it('écoute : piste « Tout » ; sans elle, mix d’écoute de toutes les pistes, ou une piste au choix', async () => {
+    const blobs: Blob[] = [];
+    vi.stubGlobal(
+      'URL',
+      Object.assign(URL, {
+        createObjectURL: (b: Blob) => {
+          blobs.push(b);
+          return `blob:mix-${blobs.length}`;
+        },
+        revokeObjectURL: () => undefined,
+      }),
+    );
     render(<ReviewPanel recordingId="rec-1" />);
     let card = await open('Le plan infaillible');
     fireEvent.click(within(card).getByRole('button', { name: 'Écouter le passage' }));
     let player = await within(card).findByLabelText('Extrait audio (piste 1)');
     expect(player.getAttribute('src')).toBe('/api/proposals/p1/audio?v=d0&audioIndex=0');
-    // Une seule piste : aucun choix proposé.
+    // Une seule piste (« Tout ») : aucun choix ni mix proposé.
     expect(within(card).queryByLabelText('Piste écoutée')).toBeNull();
     cleanup();
+
     audioMode = 'missing';
     render(<ReviewPanel recordingId="rec-1" />);
     card = await open('Le plan infaillible');
     fireEvent.click(within(card).getByRole('button', { name: 'Écouter le passage' }));
-    player = await within(card).findByLabelText('Extrait audio (piste 2)');
-    expect(player.getAttribute('src')).toBe('/api/proposals/p1/audio?v=d1&audioIndex=1');
+    player = await within(card).findByLabelText('Extrait audio (toutes les pistes)');
+    expect(player.getAttribute('src')).toBe('blob:mix-1');
+    expect(card.textContent).toContain('ni enregistré, ni exporté, ni envoyé');
+    // Le mix contient bien la somme des trois pistes (0,1 + 0,2 + 0,3).
+    const mixed = parseWavPcm16Mono(await blobs[0]!.arrayBuffer());
+    expect(mixed.samples[0]).toBeCloseTo(0.6, 3);
     const select = within(card).getByLabelText('Piste écoutée');
+    expect(select.textContent).toContain('Toutes les pistes (mix d’écoute)');
     expect(select.textContent).toContain('Jeu (piste 1 « Track1 »)');
     fireEvent.change(select, { target: { value: '2' } });
     player = await within(card).findByLabelText('Extrait audio (piste 3)');
