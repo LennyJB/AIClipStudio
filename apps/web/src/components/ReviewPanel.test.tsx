@@ -126,6 +126,22 @@ function mockApi() {
             already_reviewed: 0,
             merged: 0,
           },
+          countsByTier: Object.fromEntries(
+            (['clip', 'secondary'] as const).map((t) => {
+              const of = all.filter((i) => i.proposal.tier === t);
+              return [
+                t,
+                {
+                  all: of.length,
+                  to_review: of.filter((i) => i.state === 'to_review').length,
+                  accepted: 0,
+                  rejected: 0,
+                  already_reviewed: 0,
+                  merged: 0,
+                },
+              ];
+            }),
+          ),
         });
       }
       const m = /^\/api\/proposals\/([^/]+)(\/[a-z]+)?$/.exec(u.pathname);
@@ -281,8 +297,27 @@ describe('ReviewPanel', () => {
     expect(screen.queryByRole('button', { name: /Le malentendu/ })).toBeNull();
     expect(listQueries[0]).toContain('tier=clip');
     expect(listQueries[0]).toContain('status=to_review');
-    fireEvent.click(screen.getByRole('tab', { name: 'Moments secondaires' }));
+    // Compteurs par onglet : jamais un total trompeur sur un onglet vide.
+    expect(screen.getByRole('tab', { name: 'Clips proposés (1 à examiner)' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'Moments secondaires (1 à examiner)' }));
     expect(await screen.findByRole('button', { name: /Le malentendu/ })).toBeTruthy();
+    expect(screen.queryByTestId('review-no-clip')).toBeNull();
+  });
+
+  it('aucun clip proposé : message explicite et ouverture des moments secondaires', async () => {
+    props = [base('s1', 'secondary', 'Le malentendu'), base('s2', 'secondary', 'La tour du pote')];
+    render(<ReviewPanel recordingId="rec-1" />);
+    expect(await screen.findByRole('button', { name: /Le malentendu/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /La tour du pote/ })).toBeTruthy();
+    expect(
+      screen.getByRole('tab', { name: /Moments secondaires/ }).getAttribute('aria-selected'),
+    ).toBe('true');
+    const msg = screen.getByTestId('review-no-clip').textContent!;
+    expect(msg).toContain('Aucun passage n’a atteint les seuils d’un clip');
+    expect(msg).toContain('2 moment(s) secondaire(s) restent examinables');
+    // Le créateur peut toujours revenir sur l'onglet vide.
+    fireEvent.click(screen.getByRole('tab', { name: 'Clips proposés (0 à examiner)' }));
+    expect(await screen.findByText('Aucune proposition pour ce filtre.')).toBeTruthy();
   });
 
   it('refus : impossible sans motif ; « Autre » exige un commentaire ; plusieurs motifs envoyés', async () => {

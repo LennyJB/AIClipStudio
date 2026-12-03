@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { reviewApi, type ReviewList } from '../api';
 import { formatSourceMs } from '../format';
 import { ProposalDetail, STATE_LABELS } from './ProposalDetail';
+import './review.css';
 
 interface Props {
   recordingId: string;
@@ -23,6 +24,8 @@ const FILTERS = [
  */
 export function ReviewPanel({ recordingId, pollMs = 1000 }: Props) {
   const [tier, setTier] = useState<'clip' | 'secondary'>('clip');
+  // Tant que le créateur n'a pas choisi d'onglet, on ouvre celui qui contient des propositions.
+  const tierChosen = useRef(false);
   const [status, setStatus] = useState<(typeof FILTERS)[number][0]>('to_review');
   const [runId, setRunId] = useState<string | undefined>(undefined);
   const [data, setData] = useState<ReviewList | null>(null);
@@ -37,14 +40,18 @@ export function ReviewPanel({ recordingId, pollMs = 1000 }: Props) {
     () => reviewApi.list(recordingId, { ...(runId ? { runId } : {}), tier, status }),
     [recordingId, runId, tier, status],
   );
-  const onLoaded = (l: ReviewList) => {
+  const onLoaded = useCallback((l: ReviewList) => {
     setData(l);
     setError(null);
-  };
+    const byTier = l.countsByTier;
+    if (!tierChosen.current && byTier && byTier.clip.all === 0 && byTier.secondary.all > 0) {
+      setTier('secondary');
+    }
+  }, []);
   const onFailed = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
   const reload = useCallback(() => {
     fetchList().then(onLoaded, onFailed);
-  }, [fetchList]);
+  }, [fetchList, onLoaded]);
 
   useEffect(() => {
     let cancelled = false;
@@ -55,7 +62,7 @@ export function ReviewPanel({ recordingId, pollMs = 1000 }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [fetchList]);
+  }, [fetchList, onLoaded]);
 
   const items = useMemo(() => data?.items ?? [], [data]);
   const index = items.findIndex((i) => i.proposal.id === selected);
@@ -84,7 +91,7 @@ export function ReviewPanel({ recordingId, pollMs = 1000 }: Props) {
       {data?.run && (
         <>
           <p className="muted">
-            Analyse{' '}
+            Analyse du{' '}
             <select
               aria-label="Analyse"
               value={data.run.id}
@@ -100,7 +107,7 @@ export function ReviewPanel({ recordingId, pollMs = 1000 }: Props) {
                 </option>
               ))}
             </select>{' '}
-            — {data.counts.to_review} à examiner, {data.counts.accepted} acceptée(s),{' '}
+            — au total : {data.counts.to_review} à examiner, {data.counts.accepted} acceptée(s),{' '}
             {data.counts.rejected} refusée(s), {data.counts.already_reviewed} déjà examinée(s).
           </p>
           <div role="tablist" aria-label="Type de proposition">
@@ -110,12 +117,25 @@ export function ReviewPanel({ recordingId, pollMs = 1000 }: Props) {
                 type="button"
                 role="tab"
                 aria-selected={tier === t}
-                onClick={() => setTier(t)}
+                className={tier === t ? 'tab active' : 'tab'}
+                onClick={() => {
+                  setTier(t);
+                  tierChosen.current = true;
+                  setSelected(null);
+                }}
               >
                 {t === 'clip' ? 'Clips proposés' : 'Moments secondaires'}
+                {data.countsByTier && ` (${data.countsByTier[t].to_review} à examiner)`}
               </button>
             ))}
           </div>
+          {data.countsByTier?.clip.all === 0 && (
+            <p className="small" data-testid="review-no-clip">
+              Aucun passage n’a atteint les seuils d’un clip (pertinence et fiabilité suffisantes).
+              {data.countsByTier.secondary.all > 0 &&
+                ` Les ${data.countsByTier.secondary.all} moment(s) secondaire(s) restent examinables : un moment accepté peut devenir un clip.`}
+            </p>
+          )}
           <div aria-label="Filtre d’état">
             {FILTERS.map(([value, label]) => (
               <label key={value} className="filter">

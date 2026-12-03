@@ -297,15 +297,28 @@ export class ReviewService {
       .listRuns(recordingId)
       .filter((r) => r.mode === 'claude' && FINAL_STATUSES.has(r.status))
       .map((r) => ({ id: r.id, status: r.status, createdAt: r.createdAt }));
-    if (!run) return { run: null, runs, items: [], counts: emptyCounts(), summary: null };
+    if (!run)
+      return {
+        run: null,
+        runs,
+        items: [],
+        counts: emptyCounts(),
+        countsByTier: { clip: emptyCounts(), secondary: emptyCounts() },
+        summary: null,
+      };
 
     const all = this.proposals
       .listProposals(run.id, { includeMerged: q.includeMerged })
       .map((p) => this.item(p));
+    // Compteurs de toute l'analyse ET par onglet (clips proposés / moments secondaires) :
+    // un total seul laisserait croire qu'un onglet vide contient des propositions.
     const counts = emptyCounts();
+    const countsByTier = { clip: emptyCounts(), secondary: emptyCounts() };
     for (const i of all) {
       counts.all += 1;
       counts[i.state] += 1;
+      countsByTier[i.proposal.tier].all += 1;
+      countsByTier[i.proposal.tier][i.state] += 1;
     }
     const items = all.filter(
       (i) =>
@@ -321,6 +334,7 @@ export class ReviewService {
       runs,
       items,
       counts,
+      countsByTier,
       summary,
     };
   }

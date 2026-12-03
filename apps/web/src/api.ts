@@ -522,6 +522,8 @@ export interface ReviewList {
   runs: { id: string; status: string; createdAt: string }[];
   items: ReviewItem[];
   counts: Record<ReviewState | 'all', number>;
+  /** Mêmes compteurs, par onglet. Absent des anciennes réponses. */
+  countsByTier?: Record<'clip' | 'secondary', Record<ReviewState | 'all', number>>;
 }
 
 export interface ReviewDetail extends ReviewItem {
