@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { api, ApiError, type Recording } from '../api';
 import { formatBytes, formatDuration } from '../format';
+import { cloudWarning } from './source-location';
 import './import.css';
 
 type ItemStatus = 'pending' | 'importing' | 'imported' | 'duplicate' | 'error';
@@ -102,7 +103,9 @@ export function ImportRecordings({ onImported }: Props) {
             recording: res.recording,
             ...(res.recording.health?.status === 'degraded'
               ? { message: 'Fichier partiellement exploitable : voir ses anomalies' }
-              : {}),
+              : cloudWarning(res.recording)
+                ? { message: cloudWarning(res.recording)! }
+                : {}),
           });
           onImported(res.recording, res.created);
         } catch (err) {

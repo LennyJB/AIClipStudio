@@ -15,6 +15,7 @@ import { ClipProjectService } from './clips/service';
 import { RenderService } from './clips/render-service';
 import { ContentTypeService } from './content/service';
 import { WindowsFilePicker, type FilePicker } from './recordings/file-picker';
+import { SourceLocations } from './recordings/source-location';
 
 export interface Services {
   runner: JobRunner;
@@ -34,6 +35,8 @@ export interface Services {
   contentTypes: ContentTypeService;
   /** Fenêtre native de sélection de fichiers (import des enregistrements). */
   filePicker: FilePicker;
+  /** Emplacement des originaux (disque local ou dossier synchronisé en ligne). */
+  sourceLocations: SourceLocations;
 }
 
 export interface ServiceOptions {
@@ -109,6 +112,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
     assets,
     contentTypes,
     filePicker: opts.filePicker ?? new WindowsFilePicker(),
+    sourceLocations: new SourceLocations(),
   };
 }
 

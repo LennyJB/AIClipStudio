@@ -4,6 +4,7 @@ import { formatDuration } from '../format';
 import { warningLabel } from './media-warnings';
 import { AnalysisPanel } from './AnalysisPanel';
 import { ImportRecordings } from './ImportRecordings';
+import { cloudProvider, cloudWarning } from './source-location';
 import { ContentTypesPanel } from './ContentTypesPanel';
 import { ClipsPanel } from './clips/ClipsPanel';
 import { ReviewPanel } from './ReviewPanel';
@@ -32,6 +33,11 @@ export function RecordingHealth({ recording: r }: { recording: Recording }) {
           .map((t) => `${ROLE_LABELS[t.role] ?? t.role}${t.title ? ` (« ${t.title} »)` : ''}`)
           .join(', ')}
       </p>
+      {cloudWarning(r) && (
+        <p className="warn" data-testid="recording-cloud">
+          {cloudWarning(r)}
+        </p>
+      )}
       {single && (
         <p className="muted">
           Piste unique : traitée comme « Tout » (son mixé d’origine, jamais séparé). Son export et
@@ -142,7 +148,12 @@ export function Recordings() {
         />
       )}
       {current && (
-        <ClipsPanel key={`clips-${current.id}`} recordingId={current.id} refreshToken={decisions} />
+        <ClipsPanel
+          key={`clips-${current.id}`}
+          recordingId={current.id}
+          refreshToken={decisions}
+          cloudProvider={cloudProvider(current)}
+        />
       )}
     </>
   );

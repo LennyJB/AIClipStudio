@@ -36,6 +36,8 @@ export interface Recording {
   durationSource?: string | null;
   container?: string;
   sizeBytes?: number;
+  /** Disque local, ou dossier synchronisé en ligne (Google Drive, OneDrive…). */
+  sourceLocation?: { kind: 'local' | 'cloud_sync'; provider: string | null };
   gameId: string;
   audioTracks: AudioTrack[];
   warnings?: string[];

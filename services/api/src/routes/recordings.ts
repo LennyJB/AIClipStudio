@@ -38,7 +38,15 @@ const AnyIdParams = z.object({ id: z.string().min(1).max(64) });
 export function registerRecordingRoutes(app: FastifyInstance, ctx: AppContext, services: Services) {
   const recordings = new RecordingRepository(ctx.db);
   const jobs = new JobRepository(ctx.db);
-  const { runner, derivatives, filePicker, transcriptions } = services;
+  const { runner, derivatives, filePicker, transcriptions, sourceLocations } = services;
+  /**
+   * Ajoute l'emplacement de l'original (disque local ou dossier synchronisé en ligne) : un
+   * original « en ligne uniquement » rend toute lecture très lente, l'interface le signale.
+   */
+  const located = async <T extends { sourcePath: string }>(r: T) => ({
+    ...r,
+    sourceLocation: await sourceLocations.locate(r.sourcePath),
+  });
   // Mêmes contrôles que l'accès aux médias de l'éditeur : seule l'interface locale (et non une
   // page web quelconque ouverte dans le navigateur) peut ouvrir une fenêtre sur le bureau.
   const access = new MediaAccess(ctx.config.editor);
@@ -57,10 +65,14 @@ export function registerRecordingRoutes(app: FastifyInstance, ctx: AppContext, s
   app.post('/api/recordings', async (req, reply) => {
     const body = parse(ImportBody, req.body);
     const result = await importRecording({ ...ctx, log: req.log }, body);
-    return reply.status(result.created ? 201 : 200).send(result);
+    return reply
+      .status(result.created ? 201 : 200)
+      .send({ ...result, recording: await located(result.recording) });
   });
 
-  app.get('/api/recordings', async () => ({ recordings: recordings.list() }));
+  app.get('/api/recordings', async () => ({
+    recordings: await Promise.all(recordings.list().map(located)),
+  }));
 
   /**
    * Ouvre l'explorateur NATIF de Windows (sélection multiple de vidéos) et renvoie les fichiers
@@ -81,7 +93,7 @@ export function registerRecordingRoutes(app: FastifyInstance, ctx: AppContext, s
   app.get('/api/recordings/:id', async (req) => {
     const { id } = parse(IdParams, req.params);
     return {
-      recording: getOr404(id),
+      recording: await located(getOr404(id)),
       derivatives: derivatives.repo.listForRecording(id),
       jobs: jobs.listForRecording(id),
     };

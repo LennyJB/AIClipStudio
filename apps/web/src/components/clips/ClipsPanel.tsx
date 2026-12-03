@@ -7,17 +7,23 @@ import { useCallback, useEffect, useState } from 'react';
 import { clipsApi, type ClipListItem } from '../../api';
 import { formatDuration } from '../../format';
 import { ClipEditor } from './ClipEditor';
+import { SLOW_SOURCE_MS } from '../source-location';
 import { ExportAudioPanel } from './ExportAudioPanel';
 import { DECISION_LABELS, errorMessage, RENDER_STATUS_LABELS } from './messages';
 
 export function ClipsPanel({
   recordingId,
   refreshToken = 0,
+  cloudProvider = null,
 }: {
   recordingId: string;
   /** Change à chaque décision de la revue : la liste des propositions acceptées est relue. */
   refreshToken?: number;
+  /** Service en ligne qui synchronise l'original (lectures possiblement très lentes). */
+  cloudProvider?: string | null;
 }) {
+  // Création longue : la vérification de l'original lit le fichier (très lent s'il est en ligne).
+  const [slow, setSlow] = useState(false);
   const [items, setItems] = useState<ClipListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
@@ -48,6 +54,8 @@ export function ClipsPanel({
   const create = async (proposalId: string) => {
     setBusy(proposalId);
     setError(null);
+    setSlow(false);
+    const timer = setTimeout(() => setSlow(true), SLOW_SOURCE_MS);
     try {
       const v = await clipsApi.create(proposalId, crypto.randomUUID());
       await load();
@@ -55,6 +63,8 @@ export function ClipsPanel({
     } catch (err) {
       setError(errorMessage(err));
     } finally {
+      clearTimeout(timer);
+      setSlow(false);
       setBusy(null);
     }
   };
@@ -67,6 +77,16 @@ export function ClipsPanel({
         s’arrête au fichier dans <code>storage/exports/</code>.
       </p>
       <ExportAudioPanel recordingId={recordingId} onChanged={() => setAudioVersion((n) => n + 1)} />
+      {busy !== null && (
+        <p className="small" role="status" data-testid="clip-create-status">
+          Création du projet : l’original est relu pour garantir que le clip correspondra à la vidéo
+          d’origine.
+          {slow &&
+            (cloudProvider
+              ? ` C’est long : l’original est sur ${cloudProvider} et il est sans doute en cours de téléchargement. Pour la suite, rendez-le « disponible hors connexion ».`
+              : ' C’est long : l’original est peut-être sur un disque lent, externe ou réseau.')}
+        </p>
+      )}
       {error && (
         <p className="error" role="alert">
           {error}
@@ -122,7 +142,9 @@ export function ClipsPanel({
                       disabled={busy !== null}
                       onClick={() => void create(i.proposal.id)}
                     >
-                      Créer le projet de clip
+                      {busy === i.proposal.id
+                        ? 'Vérification de l’original…'
+                        : 'Créer le projet de clip'}
                     </button>
                   )
                 )}

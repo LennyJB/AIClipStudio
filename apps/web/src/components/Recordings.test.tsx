@@ -51,6 +51,24 @@ describe('état d’un enregistrement', () => {
   });
 });
 
+describe('original dans un dossier synchronisé', () => {
+  it('Google Drive : avertissement et marche à suivre ; disque local : rien', () => {
+    render(
+      <RecordingHealth
+        recording={rec({ sourceLocation: { kind: 'cloud_sync', provider: 'google_drive' } })}
+      />,
+    );
+    const w = screen.getByTestId('recording-cloud').textContent!;
+    expect(w).toContain('Original sur Google Drive');
+    expect(w).toContain('Disponible hors connexion');
+    cleanup();
+    render(
+      <RecordingHealth recording={rec({ sourceLocation: { kind: 'local', provider: null } })} />,
+    );
+    expect(screen.queryByTestId('recording-cloud')).toBeNull();
+  });
+});
+
 describe('import par l’explorateur Windows', () => {
   it('aucun champ de chemin : « Importer » ouvre l’explorateur puis importe chaque fichier', async () => {
     vi.spyOn(api, 'recordings').mockResolvedValue({ recordings: [] });

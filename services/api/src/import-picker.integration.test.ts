@@ -131,4 +131,20 @@ describe.skipIf(!enabled)('Import par l’explorateur natif', () => {
     expect(bodies.filter((b) => b.created)).toHaveLength(1);
     expect(db.prepare('SELECT count(*) AS n FROM recordings').get()).toEqual({ n: 1 });
   });
+
+  it('chaque enregistrement indique l’emplacement de son original (disque local ici)', async () => {
+    await setup(fakePicker([]));
+    const imported = await app.inject({
+      method: 'POST',
+      url: '/api/recordings',
+      payload: { path: fx.obsMkv },
+    });
+    expect(
+      imported.json<{ recording: { sourceLocation: unknown } }>().recording.sourceLocation,
+    ).toEqual({ kind: 'local', provider: null });
+    const list = (await app.inject({ method: 'GET', url: '/api/recordings' })).json<{
+      recordings: { sourceLocation: unknown }[];
+    }>();
+    expect(list.recordings[0]!.sourceLocation).toEqual({ kind: 'local', provider: null });
+  });
 });
