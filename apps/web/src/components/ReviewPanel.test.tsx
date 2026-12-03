@@ -196,19 +196,21 @@ function mockApi() {
         if (sub === '/events')
           return json({ events: history.filter((e) => e['proposalId'] === p.id) });
         if (sub === '/audio' && init?.method === 'POST') {
-          if (audioMode === 'missing')
-            return json(
-              {
-                error: {
-                  code: 'AUDIO_TRACK_MISSING',
-                  message: 'Écoute indisponible : cet enregistrement n’a pas de piste « tout »',
-                },
-              },
-              409,
-            );
+          const body = JSON.parse(String(init.body ?? '{}')) as { audioIndex?: number };
+          // Sans piste « Tout » : le serveur choisit le micro.
+          const audioIndex = body.audioIndex ?? (audioMode === 'missing' ? 1 : 0);
           return json({
             status: 'ready',
-            derivativeId: 'd1',
+            derivativeId: `d${audioIndex}`,
+            audioIndex,
+            tracks:
+              audioMode === 'missing'
+                ? [
+                    { audioIndex: 0, role: 'game', title: 'Track1' },
+                    { audioIndex: 1, role: 'mic', title: 'Track2' },
+                    { audioIndex: 2, role: 'discord', title: 'Track3' },
+                  ]
+                : [{ audioIndex: 0, role: 'mix', title: null }],
             durationMs: 26_800,
             windowStartMs: 108_500,
             windowEndMs: 135_300,
@@ -457,17 +459,25 @@ describe('ReviewPanel', () => {
     expect(ctx.textContent).toMatch(/fais-moi confiance non transmis à Claude/);
   });
 
-  it('écoute : lecteur audio prêt ; enregistrement sans piste « tout » : message clair', async () => {
+  it('écoute : piste « Tout » ; sans elle, le micro, puis une autre piste au choix', async () => {
     render(<ReviewPanel recordingId="rec-1" />);
     let card = await open('Le plan infaillible');
     fireEvent.click(within(card).getByRole('button', { name: 'Écouter le passage' }));
-    const player = await within(card).findByLabelText('Extrait audio (piste « tout »)');
-    expect(player.getAttribute('src')).toBe('/api/proposals/p1/audio?v=d1');
+    let player = await within(card).findByLabelText('Extrait audio (piste 1)');
+    expect(player.getAttribute('src')).toBe('/api/proposals/p1/audio?v=d0&audioIndex=0');
+    // Une seule piste : aucun choix proposé.
+    expect(within(card).queryByLabelText('Piste écoutée')).toBeNull();
     cleanup();
     audioMode = 'missing';
     render(<ReviewPanel recordingId="rec-1" />);
     card = await open('Le plan infaillible');
     fireEvent.click(within(card).getByRole('button', { name: 'Écouter le passage' }));
-    expect(await within(card).findByText(/pas de piste « tout »/)).toBeTruthy();
+    player = await within(card).findByLabelText('Extrait audio (piste 2)');
+    expect(player.getAttribute('src')).toBe('/api/proposals/p1/audio?v=d1&audioIndex=1');
+    const select = within(card).getByLabelText('Piste écoutée');
+    expect(select.textContent).toContain('Jeu (piste 1 « Track1 »)');
+    fireEvent.change(select, { target: { value: '2' } });
+    player = await within(card).findByLabelText('Extrait audio (piste 3)');
+    expect(player.getAttribute('src')).toBe('/api/proposals/p1/audio?v=d2&audioIndex=2');
   });
 });

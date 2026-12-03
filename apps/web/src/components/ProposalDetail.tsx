@@ -366,7 +366,18 @@ export function ProposalDetail({
   );
 }
 
-/** Écoute de la piste « tout » sur la fenêtre de la proposition (rien n'est envoyé à Claude). */
+const TRACK_ROLE_LABELS: Record<string, string> = {
+  mix: 'Tout',
+  mic: 'Micro',
+  discord: 'Discord',
+  game: 'Jeu',
+  unknown: 'Inconnu',
+};
+
+/**
+ * Écoute du passage sur une piste au choix (« Tout » par défaut, sinon le micro), sur la fenêtre
+ * de la proposition. Écoute locale : rien n'est envoyé à Claude.
+ */
 function AudioPlayer({
   proposalId,
   pollMs,
@@ -384,11 +395,16 @@ function AudioPlayer({
   >({ kind: 'idle' });
   const audio = useRef<HTMLAudioElement | null>(null);
 
-  const prepare = async () => {
+  const [tracks, setTracks] = useState<AudioPreparation['tracks']>([]);
+  const [track, setTrack] = useState<number | undefined>(undefined);
+
+  const prepare = async (audioIndex = track) => {
     setState({ kind: 'preparing' });
     try {
       for (;;) {
-        const prep = await reviewApi.prepareAudio(proposalId);
+        const prep = await reviewApi.prepareAudio(proposalId, audioIndex);
+        setTracks(prep.tracks);
+        setTrack(prep.audioIndex);
         if (prep.status === 'ready') return setState({ kind: 'ready', prep });
         if (prep.job) {
           const { job } = await api.job(prep.job.id);
@@ -410,6 +426,24 @@ function AudioPlayer({
           Écouter le passage
         </button>
       )}
+      {tracks.length > 1 && state.kind !== 'idle' && (
+        <label className="small">
+          Piste écoutée{' '}
+          <select
+            value={track}
+            disabled={state.kind === 'preparing'}
+            onChange={(e) => void prepare(Number(e.target.value))}
+            aria-label="Piste écoutée"
+          >
+            {tracks.map((t) => (
+              <option key={t.audioIndex} value={t.audioIndex}>
+                {TRACK_ROLE_LABELS[t.role] ?? t.role} (piste {t.audioIndex + 1}
+                {t.title ? ` « ${t.title} »` : ''})
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {state.kind === 'preparing' && <p role="status">Préparation de l’extrait…</p>}
       {state.kind === 'error' && (
         <p className="error">
@@ -425,8 +459,8 @@ function AudioPlayer({
             ref={audio}
             controls
             preload="metadata"
-            src={reviewApi.audioUrl(proposalId, state.prep.derivativeId)}
-            aria-label="Extrait audio (piste « tout »)"
+            src={reviewApi.audioUrl(proposalId, state.prep.derivativeId, state.prep.audioIndex)}
+            aria-label={`Extrait audio (piste ${state.prep.audioIndex + 1})`}
           />
           <div>
             {markers.map((s) => (

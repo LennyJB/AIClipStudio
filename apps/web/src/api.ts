@@ -573,15 +573,18 @@ export interface DecisionRequest {
   reevaluate?: boolean;
 }
 
+interface AudioPreparationCommon {
+  /** Piste réellement écoutée. */
+  audioIndex: number;
+  /** Pistes de l'enregistrement, pour en choisir une autre. */
+  tracks: { audioIndex: number; role: string; title: string | null }[];
+  windowStartMs: number;
+  windowEndMs: number;
+}
+
 export type AudioPreparation =
-  | {
-      status: 'ready';
-      derivativeId: string;
-      durationMs: number | null;
-      windowStartMs: number;
-      windowEndMs: number;
-    }
-  | { status: 'pending'; job: Job | null; windowStartMs: number; windowEndMs: number };
+  | ({ status: 'ready'; derivativeId: string; durationMs: number | null } & AudioPreparationCommon)
+  | ({ status: 'pending'; job: Job | null } & AudioPreparationCommon);
 
 export const reviewApi = {
   list: (
@@ -608,10 +611,14 @@ export const reviewApi = {
     ),
   detach: (id: string, body: { requestId: string; comment?: string }) =>
     getJson<{ outcome: string }>(`/api/proposals/${id}/detach`, send('POST', body)),
-  prepareAudio: (id: string) =>
-    getJson<AudioPreparation>(`/api/proposals/${id}/audio`, send('POST', {})),
-  audioUrl: (id: string, derivativeId: string) =>
-    `/api/proposals/${id}/audio?v=${encodeURIComponent(derivativeId)}`,
+  /** Extrait d'écoute : piste choisie, sinon « Tout », sinon le micro (choix du serveur). */
+  prepareAudio: (id: string, audioIndex?: number) =>
+    getJson<AudioPreparation>(
+      `/api/proposals/${id}/audio`,
+      send('POST', audioIndex === undefined ? {} : { audioIndex }),
+    ),
+  audioUrl: (id: string, derivativeId: string, audioIndex: number) =>
+    `/api/proposals/${id}/audio?v=${encodeURIComponent(derivativeId)}&audioIndex=${audioIndex}`,
 };
 
 /* ------------------------------------------------------------------ */

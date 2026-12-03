@@ -10,6 +10,13 @@ import { sendWav } from '../review/send-wav';
 import { parse } from './validation';
 
 const IdParams = z.object({ id: z.uuid() });
+const AudioBody = z.object({ audioIndex: z.number().int().min(0).max(63).optional() }).strict();
+const AudioQuery = z
+  .object({
+    v: z.string().max(200).optional(),
+    audioIndex: z.coerce.number().int().min(0).max(63).optional(),
+  })
+  .strict();
 
 export function registerReviewRoutes(app: FastifyInstance, services: Services) {
   const { review } = services;
@@ -54,17 +61,19 @@ export function registerReviewRoutes(app: FastifyInstance, services: Services) {
     return review.detach(id, parse(DetachBodySchema, req.body ?? {}), 'ui');
   });
 
-  /** Prépare l'extrait d'écoute de la piste « tout » (200 prêt, 202 en cours). */
+  /** Prépare l'extrait d'écoute d'une piste (« tout » par défaut, sinon le micro) : 200 prêt, 202 en cours. */
   app.post('/api/proposals/:id/audio', async (req, reply) => {
     const { id } = parse(IdParams, req.params);
-    const res = review.prepareAudio(id);
+    const { audioIndex } = parse(AudioBody, req.body ?? {});
+    const res = review.prepareAudio(id, audioIndex);
     return reply.status(res.status === 'ready' ? 200 : 202).send(res);
   });
 
   /** Lecture de l'extrait, avec requêtes partielles (Range). HEAD : mêmes en-têtes, sans corps. */
   app.get('/api/proposals/:id/audio', async (req, reply) => {
     const { id } = parse(IdParams, req.params);
-    return sendWav(req, reply, await review.openAudio(id));
+    const { audioIndex } = parse(AudioQuery, req.query);
+    return sendWav(req, reply, await review.openAudio(id, audioIndex));
   });
 
   app.get('/api/proposals/:id/events', async (req) => {

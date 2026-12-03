@@ -439,19 +439,36 @@ describe.skipIf(!enabled)('Revue des propositions (API, faux modèle)', () => {
       expect((await raw(url)).statusCode).toBe(200);
     });
 
-    it('enregistrement sans piste « tout » : AUDIO_TRACK_MISSING', async () => {
+    it('enregistrement sans piste « tout » : écoute du micro par défaut, autre piste au choix', async () => {
       await setup();
       const rec = await importAndTranscribe(); // vidéo Micro + Discord seulement
       await analyze(rec.id);
       const clip = (await list(rec.id)).items[0]!;
-      const r = await call<{ error: { code: string; message: string } }>(
-        'POST',
-        `/api/proposals/${clip.proposal.id}/audio`,
-        {},
+      const url = `/api/proposals/${clip.proposal.id}/audio`;
+      type Prep = {
+        status: string;
+        audioIndex: number;
+        derivativeId?: string;
+        tracks: { audioIndex: number; role: string }[];
+      };
+      await call('POST', url, {});
+      await services.runner.idle();
+      const mic = await call<Prep>('POST', url, {});
+      expect(mic.status).toBe(200);
+      const micIndex = rec.audioTracks.find((t) => t.role === 'mic')!.audioIndex;
+      expect(mic.body.audioIndex).toBe(micIndex);
+      expect(mic.body.tracks.map((t) => t.role).sort()).toEqual(['discord', 'mic']);
+      const wav = await app.inject({ method: 'GET', url: `${url}?audioIndex=${micIndex}` });
+      expect(wav.statusCode).toBe(200);
+
+      const discord = rec.audioTracks.find((t) => t.role === 'discord')!.audioIndex;
+      await call('POST', url, { audioIndex: discord });
+      await services.runner.idle();
+      expect((await call<Prep>('POST', url, { audioIndex: discord })).body.audioIndex).toBe(
+        discord,
       );
-      expect(r.status).toBe(409);
-      expect(r.body.error.code).toBe('AUDIO_TRACK_MISSING');
-      expect(r.body.error.message).toMatch(/piste « tout »/);
+      expect((await call('POST', url, { audioIndex: 9 })).status).toBe(404);
+      expect((await call('POST', url, { audioIndex: -1 })).status).toBe(400);
     });
   });
 });

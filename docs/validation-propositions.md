@@ -25,7 +25,8 @@ de les accepter ou de les refuser avec des motifs, et d'enregistrer chaque déci
   ou non) ;
 - la transcription autour du passage, avec la mise en place, la chute et la fin de la réaction
   repérées, et les pistes **non transmises à Claude** signalées ;
-- l'écoute de la piste « tout » sur le passage, plus 1,5 s de chaque côté, avec des marqueurs
+- l'écoute du passage, plus 1,5 s de chaque côté, sur la piste « tout » par défaut (sinon le
+  micro), une autre piste au choix, avec des marqueurs
   cliquables ;
 - la **décision actuelle**, puis l'**historique**, dans deux sections séparées.
 
@@ -143,19 +144,22 @@ dépend.
   - il doit être strictement dans `storage/processing/`, sans lien symbolique, et être un
     fichier `.wav` ordinaire ;
   - il est ouvert une seule fois.
-- **Erreurs** : sans piste « tout », 409 `AUDIO_TRACK_MISSING`. Si le fichier a disparu,
+- **Piste écoutée** : `audioIndex` facultatif (corps du `POST`, requête du `GET`) ; sans lui,
+  la piste « tout », sinon le micro, sinon la première (un enregistrement à pistes séparées
+  reste écoutable). Piste inexistante : 404.
+- **Erreurs** : aucune piste audio, 409 `AUDIO_TRACK_MISSING`. Si le fichier a disparu,
   409 `NOT_READY`, puis une nouvelle préparation le recrée.
 
 ## 7. Tests
 
-| Niveau                                 | Ce qui est vérifié                                                                                                                                                                                                                                                                   |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `@acs/memory`                          | Motifs, règles de saisie, machine d'états, rapprochement (seuils, symétrie), A-B-C dans plusieurs ordres, chaîne longue, déterminisme, décision effective (annulation sans résurrection, détachement)                                                                                |
-| Service                                | Idempotence (y compris `noop` rejoué après un changement d'état), concurrence, héritage, réévaluation, annulations (scénarios A/B), détachement, stabilité des moments, cohérence base ↔ `effectiveDecisions` (test de propriété)                                                    |
-| Migration 6                            | Reprise d'une base v5, types de la référence, déclencheurs, contraintes de la décision courante, journal qui survit à la suppression d'une analyse                                                                                                                                   |
-| Intégration (FFmpeg réel, faux modèle) | Liste, contexte, décisions, rejeu, journal, héritage après `--force-recall`, **mêmes requêtes Claude après des décisions**, canari `review_status`, redémarrage, écoute (200/206/416, `HEAD`, original intact, cache, chemins falsifiés, lien symbolique, absence de piste « tout ») |
-| Interface                              | Onglets, filtres, refus sans motif impossible, « Autre » avec commentaire, même `requestId` réessayé, 409, annulation, décision héritée, source, contexte, écoute                                                                                                                    |
-| CLI                                    | Processus séparé sur une base temporaire, sans clé                                                                                                                                                                                                                                   |
+| Niveau                                 | Ce qui est vérifié                                                                                                                                                                                                                                                                                                |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@acs/memory`                          | Motifs, règles de saisie, machine d'états, rapprochement (seuils, symétrie), A-B-C dans plusieurs ordres, chaîne longue, déterminisme, décision effective (annulation sans résurrection, détachement)                                                                                                             |
+| Service                                | Idempotence (y compris `noop` rejoué après un changement d'état), concurrence, héritage, réévaluation, annulations (scénarios A/B), détachement, stabilité des moments, cohérence base ↔ `effectiveDecisions` (test de propriété)                                                                                 |
+| Migration 6                            | Reprise d'une base v5, types de la référence, déclencheurs, contraintes de la décision courante, journal qui survit à la suppression d'une analyse                                                                                                                                                                |
+| Intégration (FFmpeg réel, faux modèle) | Liste, contexte, décisions, rejeu, journal, héritage après `--force-recall`, **mêmes requêtes Claude après des décisions**, canari `review_status`, redémarrage, écoute (200/206/416, `HEAD`, original intact, cache, chemins falsifiés, lien symbolique, sans piste « tout » : micro par défaut, piste au choix) |
+| Interface                              | Onglets, filtres, refus sans motif impossible, « Autre » avec commentaire, même `requestId` réessayé, 409, annulation, décision héritée, source, contexte, écoute                                                                                                                                                 |
+| CLI                                    | Processus séparé sur une base temporaire, sans clé                                                                                                                                                                                                                                                                |
 
 ## 8. Tests manuels différés (campagne finale)
 
@@ -166,7 +170,7 @@ Ces vérifications ne bloquent pas l'étape 5. Elles s'ajoutent à celles des é
 | M1  | Parcours complet de la CLI `npm run review` sur un vrai enregistrement analysé                         |
 | M2  | Interface : lisibilité, ergonomie, raccourcis, _Ouvrir la proposition source_, _Réévaluer_, _Détacher_ |
 | M3  | Écoute dans le navigateur : son, déplacement dans l'extrait, marqueurs                                 |
-| M4  | Enregistrement sans piste « tout » : message affiché                                                   |
+| M4  | Enregistrement sans piste « tout » : micro écouté par défaut, autre piste au choix                     |
 | M5  | `--force` sur un vrai stream : propositions déjà examinées bien reconnues, sans faux rapprochement     |
 | M6  | Ajustement éventuel des seuils (2 s, 50 %) et de la marge d'écoute (1,5 s)                             |
 | M7  | Redémarrage du serveur sous Windows avec des décisions en base                                         |
