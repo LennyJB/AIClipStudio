@@ -68,15 +68,23 @@ class FakeModel:
         return gen(), info
 
 
-def make_worker(cuda=1, factory=None):
+def make_worker(cuda=1, factory=None, warmup=None):
     out = []
     worker = w.Worker(
         emit=out.append,
         model_factory=factory or (lambda opts, device, ct: FakeModel(device)),
         cuda_count=lambda: cuda,
         versions=lambda: ("1.2.1", "4.9.1"),
+        # Par défaut, inférence de contrôle neutre ; les tests dédiés la remplacent.
+        warmup=warmup or (lambda model: None),
     )
     return worker, out
+
+
+def fake_warmup(model):
+    """Même chemin que la vraie inférence de contrôle : transcription d'1 s de silence."""
+    segments, _ = model.transcribe([0.0] * w.SAMPLE_RATE, vad_filter=False)
+    list(segments)
 
 
 def test_init_auto_choisit_cuda_si_disponible():
@@ -263,3 +271,52 @@ def test_dll_nvidia_declarees_uniquement_sous_windows(tmp_path, monkeypatch):
     assert declared == expected
     assert os.environ["PATH"].endswith("base")
     assert w.register_nvidia_dll_dirs([str(tmp_path)], platform="linux") == []
+
+
+def test_cuda_confirme_par_une_inference_de_controle():
+    worker, out = make_worker(cuda=1, warmup=fake_warmup)
+    worker.handle(INIT)
+    ready = out[0]
+    assert (ready["type"], ready["device"], ready["verified"]) == ("ready", "cuda", True)
+    assert ready["warmupMs"] is not None
+    assert worker.model.calls[0]["vad_filter"] is False
+
+
+def test_chargement_cuda_reussi_mais_inference_impossible_bascule_des_l_init():
+    """Cas réel sous Windows : le modèle se charge sur CUDA, cuBLAS manque à la 1re inférence."""
+
+    def factory(opts, device, ct):
+        if device == "cuda":
+            return FakeModel(device, fail_on_transcribe=RuntimeError("Library cublas64_12.dll is not found or cannot be loaded"))
+        return FakeModel(device)
+
+    worker, out = make_worker(cuda=1, factory=factory, warmup=fake_warmup)
+    worker.handle(INIT)
+    fb, ready = out[0], out[1]
+    assert fb["type"] == "device_fallback" and "cublas64_12.dll" in fb["error"]
+    # Jamais annoncé « GPU » : le périphérique RÉEL est le CPU, avec la raison exacte.
+    assert (ready["device"], ready["verified"]) == ("cpu", False)
+    assert "cublas64_12.dll" in ready["fallback"]["error"]
+
+
+def test_cpu_n_est_jamais_marque_verifie_gpu():
+    worker, out = make_worker(cuda=0, warmup=fake_warmup)
+    worker.handle(INIT)
+    assert (out[0]["device"], out[0]["verified"], out[0]["warmupMs"]) == ("cpu", False, None)
+
+
+def test_diagnostic_signale_chaque_bibliotheque_nvidia_manquante():
+    def loader(name):
+        if name.startswith("cudnn"):
+            raise OSError("[WinError 126] Le module spécifié est introuvable")
+
+    info = w.diagnose(["C:/venv/nvidia/cublas/bin"], platform="win32", load_library=loader)
+    assert info["missingLibraries"] == ["cudnn64_9.dll"]
+    assert info["libraries"]["cublas64_12.dll"] is None
+    assert info["dllDirs"] == ["C:/venv/nvidia/cublas/bin"]
+    assert {"python", "executable", "prefix", "inVenv", "ctranslate2", "cudaDeviceCount"} <= info.keys()
+
+
+def test_diagnostic_hors_windows_ne_cherche_pas_de_dll():
+    info = w.diagnose([], platform="linux", load_library=lambda name: (_ for _ in ()).throw(AssertionError))
+    assert info["libraries"] == {} and info["missingLibraries"] == []

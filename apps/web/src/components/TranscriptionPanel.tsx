@@ -13,10 +13,10 @@ import {
   formatDuration,
   formatSourceMs,
   ROLE_LABELS,
-  JOB_STATUS_LABELS,
   STATUS_LABELS,
   SUSPICION_LABELS,
 } from '../format';
+import { TranscriptionProgress } from './TranscriptionProgress';
 
 interface Props {
   recording: Recording;
@@ -26,6 +26,7 @@ interface Props {
 
 const ACTIVE = new Set(['pending', 'running']);
 const RESUMABLE = new Set(['interrupted', 'failed', 'cancelled']);
+const JOB_ACTIVE = new Set(['queued', 'running']);
 
 /**
  * Lancer une transcription, suivre sa progression, consulter les segments.
@@ -40,6 +41,7 @@ export function TranscriptionPanel({ recording, pollMs = 1000 }: Props) {
   const [job, setJob] = useState<Job | null>(null);
   const [hiddenTracks, setHiddenTracks] = useState<Set<number>>(new Set());
   const [error, setError] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
 
   const trackRole = useCallback(
     (audioIndex: number) =>
@@ -72,6 +74,24 @@ export function TranscriptionPanel({ recording, pollMs = 1000 }: Props) {
       showError(err);
     }
   }, [model, load, apply]);
+
+  // Reprise du suivi après un rechargement : le dernier traitement de transcription de cet
+  // enregistrement est relu depuis le serveur (progression persistée), qu'il soit actif ou non.
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .recordingJobs(recording.id)
+      .then((jobs) => {
+        const last = jobs.find((j) => j.type === 'transcribe_recording');
+        if (!cancelled && last) setJob((cur) => cur ?? last);
+      })
+      .catch(() => {
+        /* non bloquant : le suivi reprendra au prochain lancement */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [recording.id]);
 
   useEffect(() => {
     api
@@ -110,8 +130,7 @@ export function TranscriptionPanel({ recording, pollMs = 1000 }: Props) {
   }, [runs, model]);
 
   const busy =
-    (job !== null && (job.status === 'queued' || job.status === 'running')) ||
-    modelRuns.some((t) => ACTIVE.has(t.status));
+    (job !== null && JOB_ACTIVE.has(job.status)) || modelRuns.some((t) => ACTIVE.has(t.status));
 
   // Rafraîchissement périodique pendant un traitement.
   useEffect(() => {
@@ -131,15 +150,39 @@ export function TranscriptionPanel({ recording, pollMs = 1000 }: Props) {
     return () => clearInterval(timer);
   }, [busy, job, pollMs, refresh]);
 
-  const start = async () => {
+  const start = async (opts: { audioIndexes?: number[]; force?: boolean } = {}) => {
     setError(null);
     try {
-      const res = await api.startTranscription(recording.id, model);
-      setJob(res.job);
+      const res = await api.startTranscription(recording.id, model, opts);
+      if (res.job) setJob(res.job);
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  /** Annulation RÉELLE : le serveur arrête le worker ; le point de contrôle est conservé. */
+  const cancel = async () => {
+    if (!job) return;
+    setCancelling(true);
+    setError(null);
+    try {
+      setJob((await api.cancelJob(job.id)).job);
+      await refresh();
+    } catch (err) {
+      showError(err);
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const retranscribe = (audioIndex: number) => {
+    const label = ROLE_LABELS[trackRole(audioIndex)] ?? 'Piste';
+    const ok = window.confirm(
+      `Retranscrire uniquement la piste ${audioIndex + 1} (${label}) ?
+` + 'Les autres pistes ne sont pas retranscrites ; l’ancienne transcription reste consultable.',
+    );
+    if (ok) void start({ audioIndexes: [audioIndex], force: true });
   };
 
   const canResume = modelRuns.some((t) => RESUMABLE.has(t.status) && t.checkpointMs > 0);
@@ -162,7 +205,12 @@ export function TranscriptionPanel({ recording, pollMs = 1000 }: Props) {
             ))}
           </select>
         </label>
-        <button type="button" onClick={() => void start()} disabled={!model || busy}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => void start()}
+          disabled={!model || busy}
+        >
           {busy
             ? 'Transcription en cours…'
             : canResume
@@ -180,13 +228,12 @@ export function TranscriptionPanel({ recording, pollMs = 1000 }: Props) {
       </div>
 
       {job && (
-        <p role="status" className="muted">
-          Traitement : {JOB_STATUS_LABELS[job.status] ?? job.status}
-          {' — '}
-          <progress max={1} value={job.progress} aria-label="Progression" />{' '}
-          {Math.round(job.progress * 100)} %
-          {job.error && <span className="error"> {job.error.message}</span>}
-        </p>
+        <TranscriptionProgress
+          job={job}
+          roleOf={trackRole}
+          onCancel={() => void cancel()}
+          cancelling={cancelling}
+        />
       )}
       {error && <p className="error">{error}</p>}
 
@@ -202,6 +249,7 @@ export function TranscriptionPanel({ recording, pollMs = 1000 }: Props) {
               <th>Segments</th>
               <th>Traitement</th>
               <th>Temps réel</th>
+              <th />
             </tr>
           </thead>
           <tbody>
@@ -234,6 +282,17 @@ export function TranscriptionPanel({ recording, pollMs = 1000 }: Props) {
                 <td>{t.segmentCount}</td>
                 <td>{formatDuration(t.processingMs || null)}</td>
                 <td>{t.realtimeFactor ? `×${t.realtimeFactor}` : '—'}</td>
+                <td>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => retranscribe(t.audioIndex)}
+                    disabled={busy}
+                    aria-label={`Retranscrire la piste ${t.audioIndex + 1}`}
+                  >
+                    Retranscrire
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>

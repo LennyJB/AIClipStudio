@@ -63,6 +63,12 @@ export const ReadyMessage = z.object({
   loadMs: ms,
   /** Présent si CUDA a échoué au chargement et que le worker est passé sur CPU. */
   fallback: z.object({ from: DeviceSchema, error: z.string() }).nullable(),
+  /**
+   * Vrai seulement si une inférence de contrôle a RÉUSSI sur CUDA : un GPU détecté ou un modèle
+   * chargé ne suffit pas à annoncer « GPU actif ». Absent chez les anciens workers (= faux).
+   */
+  verified: z.boolean().optional(),
+  warmupMs: ms.nullable().optional(),
 });
 export type ReadyMessage = z.infer<typeof ReadyMessage>;
 

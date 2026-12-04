@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Recording, Segment, Transcription } from '../api';
+import type { Job, Recording, Segment, Transcription, TranscriptionProgressDetail } from '../api';
 import { TranscriptionPanel } from './TranscriptionPanel';
 
 const recording: Recording = {
@@ -47,7 +47,47 @@ const segment = (over: Partial<Segment>): Segment => ({
   ...over,
 });
 
-let state: { runs: Transcription[]; segments: Segment[]; jobStatus: string; posted: unknown[] };
+let state: {
+  runs: Transcription[];
+  segments: Segment[];
+  jobStatus: string;
+  posted: unknown[];
+  /** Traitements de l'enregistrement connus du serveur (relus au chargement). */
+  jobs: Job[];
+  cancelled: string[];
+};
+
+const detail = (over: Partial<TranscriptionProgressDetail> = {}): TranscriptionProgressDetail => ({
+  kind: 'transcription',
+  stage: 'transcribe',
+  currentAudioIndex: 2,
+  device: 'cuda',
+  computeType: 'float16',
+  fallbackReason: null,
+  fallbackHint: null,
+  tracks: [
+    {
+      audioIndex: 1,
+      transcriptionId: 't1',
+      durationMs: 3_600_000,
+      positionMs: 3_600_000,
+      status: 'completed',
+    },
+    {
+      audioIndex: 2,
+      transcriptionId: 't2',
+      durationMs: 3_600_000,
+      positionMs: 900_000,
+      status: 'running',
+    },
+  ],
+  processedAudioMs: 4_500_000,
+  transcribeElapsedMs: 75_000,
+  realtimeFactor: 60,
+  etaMs: 45_000,
+  updatedAt: '2026-11-29T10:00:00Z',
+  ...over,
+});
 
 function mockApi() {
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
@@ -92,6 +132,14 @@ function mockApi() {
         segments: state.segments.filter((s) => ids.has(s.transcriptionId)),
       });
     }
+    if (url === `/api/recordings/${recording.id}`) {
+      return json({ recording, derivatives: [], jobs: state.jobs });
+    }
+    if (url === '/api/jobs/job-1/cancel' && init?.method === 'POST') {
+      state.cancelled.push('job-1');
+      state.jobStatus = 'cancelled';
+      return json({ job: { id: 'job-1', status: 'cancelled', progress: 0.5, error: null } });
+    }
     if (url === '/api/jobs/job-1') {
       return json({
         job: {
@@ -109,7 +157,7 @@ function mockApi() {
 }
 
 beforeEach(() => {
-  state = { runs: [], segments: [], jobStatus: 'running', posted: [] };
+  state = { runs: [], segments: [], jobStatus: 'running', posted: [], jobs: [], cancelled: [] };
 });
 afterEach(() => {
   cleanup();
@@ -271,5 +319,95 @@ describe('TranscriptionPanel', () => {
     );
     expect(await screen.findByText('version large')).toBeTruthy();
     expect(screen.queryByText('version turbo')).toBeNull();
+  });
+
+  it('après un rechargement, retrouve la transcription en cours et sa progression détaillée', async () => {
+    state.runs = [
+      run({ id: 't1', audioIndex: 1 }),
+      run({ id: 't2', audioIndex: 2, status: 'running' }),
+    ];
+    state.jobs = [
+      {
+        id: 'job-1',
+        type: 'transcribe_recording',
+        status: 'running',
+        progress: 0.66,
+        error: null,
+        progressDetail: detail(),
+      },
+    ];
+    mockApi();
+    render(<TranscriptionPanel recording={recording} pollMs={10_000} />);
+    const panel = await screen.findByRole('status', { name: 'Progression de la transcription' });
+    expect(panel.textContent).toContain('66 %');
+    expect(within(panel).getByTestId('progress-device').textContent).toBe('GPU (CUDA, float16)');
+    expect(panel.textContent).toContain('Discord (piste 3)');
+    expect(panel.textContent).toContain('×60 le temps réel');
+    expect(panel.textContent).toContain('≈ 45 s');
+    const tracks = within(panel).getByLabelText('Progression par piste');
+    expect(within(tracks).getByText('terminée')).toBeTruthy();
+    expect(within(tracks).getByText('25 %')).toBeTruthy();
+  });
+
+  it('repli CPU : jamais « GPU », raison et correction affichées', async () => {
+    state.jobs = [
+      {
+        id: 'job-1',
+        type: 'transcribe_recording',
+        status: 'running',
+        progress: 0.3,
+        error: null,
+        progressDetail: detail({
+          device: 'cpu',
+          computeType: 'int8',
+          fallbackReason: 'RuntimeError: Library cublas64_12.dll is not found',
+          fallbackHint: {
+            summary: 'Bibliothèques NVIDIA introuvables.',
+            fix: 'pip install -r requirements-gpu.txt',
+          },
+        }),
+      },
+    ];
+    mockApi();
+    render(<TranscriptionPanel recording={recording} pollMs={10_000} />);
+    const device = await screen.findByTestId('progress-device');
+    expect(device.textContent).toBe('CPU, int8 — repli après échec CUDA');
+    const fb = screen.getByTestId('progress-fallback');
+    expect(fb.textContent).toContain('Bibliothèques NVIDIA introuvables.');
+    expect(fb.textContent).toContain('requirements-gpu.txt');
+    expect(fb.textContent).toContain('cublas64_12.dll');
+  });
+
+  it('annule réellement via le serveur', async () => {
+    state.jobs = [
+      {
+        id: 'job-1',
+        type: 'transcribe_recording',
+        status: 'running',
+        progress: 0.3,
+        error: null,
+        progressDetail: detail(),
+      },
+    ];
+    mockApi();
+    render(<TranscriptionPanel recording={recording} pollMs={10_000} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Annuler la transcription' }));
+    await waitFor(() => expect(state.cancelled).toEqual(['job-1']));
+    expect(
+      await screen.findByRole('status', { name: 'Progression de la transcription' }),
+    ).toHaveProperty('textContent', expect.stringContaining('annulé'));
+  });
+
+  it('retranscrit une seule piste, après confirmation', async () => {
+    state.runs = [run({ id: 't1', audioIndex: 1 }), run({ id: 't2', audioIndex: 2 })];
+    mockApi();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<TranscriptionPanel recording={recording} pollMs={10_000} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retranscrire la piste 3' }));
+    await waitFor(() =>
+      expect(state.posted).toEqual([{ model: 'large-v3-turbo', audioIndexes: [2], force: true }]),
+    );
+    expect(confirm.mock.calls[0]![0]).toContain('uniquement la piste 3');
+    confirm.mockRestore();
   });
 });

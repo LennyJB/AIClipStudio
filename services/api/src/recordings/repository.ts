@@ -1,4 +1,11 @@
-import type { JobLane, JobStatus, JobType, TrackRole, TrackRoleSource } from '@acs/shared';
+import type {
+  JobLane,
+  JobProgressDetail,
+  JobStatus,
+  JobType,
+  TrackRole,
+  TrackRoleSource,
+} from '@acs/shared';
 import { mediaHealth, type MediaInfo, type MediaScanSummary, type MediaWarning } from '@acs/media';
 import type { Db } from '../db';
 
@@ -54,6 +61,8 @@ export interface JobDto {
   progress: number;
   result: unknown;
   error: { code: string; message: string } | null;
+  /** Progression détaillée persistée (transcription), null pour les autres traitements. */
+  progressDetail: JobProgressDetail | null;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
@@ -100,6 +109,7 @@ interface JobRow {
   result_json: string | null;
   error_code: string | null;
   error_message: string | null;
+  progress_detail_json: string | null;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -133,6 +143,9 @@ function toJob(r: JobRow): JobDto {
     progress: r.progress,
     result: r.result_json ? (JSON.parse(r.result_json) as unknown) : null,
     error: r.error_code ? { code: r.error_code, message: r.error_message ?? '' } : null,
+    progressDetail: r.progress_detail_json
+      ? (JSON.parse(r.progress_detail_json) as JobProgressDetail)
+      : null,
     createdAt: r.created_at,
     startedAt: r.started_at,
     finishedAt: r.finished_at,
@@ -357,10 +370,38 @@ export class JobRepository {
       .run(id);
   }
 
-  setProgress(id: string, progress: number): void {
+  setProgress(id: string, progress: number, detail?: JobProgressDetail): void {
+    const p = Math.max(0, Math.min(1, progress));
+    if (detail === undefined) {
+      this.db.prepare('UPDATE jobs SET progress = ? WHERE id = ?').run(p, id);
+      return;
+    }
     this.db
-      .prepare('UPDATE jobs SET progress = ? WHERE id = ?')
-      .run(Math.max(0, Math.min(1, progress)), id);
+      .prepare('UPDATE jobs SET progress = ?, progress_detail_json = ? WHERE id = ?')
+      .run(p, JSON.stringify(detail), id);
+  }
+
+  /**
+   * Traitements récents, tous enregistrements confondus (centre des traitements) : actifs
+   * d'abord, puis les plus récents. `fileName` permet d'afficher l'enregistrement concerné.
+   */
+  listRecent(opts: { statuses?: readonly JobStatus[]; limit: number }): (JobDto & {
+    fileName: string | null;
+  })[] {
+    const where = opts.statuses?.length
+      ? `WHERE j.status IN (${opts.statuses.map(() => '?').join(',')})`
+      : '';
+    const rows = this.db
+      .prepare(
+        `SELECT j.*, r.file_name AS file_name FROM jobs j
+         LEFT JOIN recordings r ON r.id = j.recording_id
+         ${where}
+         ORDER BY CASE j.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
+                  COALESCE(j.finished_at, j.started_at, j.created_at) DESC, j.rowid DESC
+         LIMIT ?`,
+      )
+      .all(...(opts.statuses ?? []), opts.limit) as (JobRow & { file_name: string | null })[];
+    return rows.map((r) => ({ ...toJob(r), fileName: r.file_name }));
   }
 
   finish(

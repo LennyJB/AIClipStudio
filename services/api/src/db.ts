@@ -1084,6 +1084,21 @@ export const MIGRATIONS: readonly Migration[] = [
       BEGIN SELECT RAISE(ABORT, 'style_applications : trace immuable'); END;
     `,
   },
+  {
+    // Fiabilité des traitements : progression DÉTAILLÉE persistée (piste en cours, périphérique
+    // réellement utilisé, vitesse, raison d'un repli CPU…), relue par l'interface après un
+    // rechargement. Valeur facultative : les traitements existants restent valides (NULL).
+    // Idempotente : une base de développement peut déjà avoir la colonne (version antérieure de
+    // cette migration, numérotée 12 avant l'étape 10) ; elle n'est alors pas recréée.
+    version: 13,
+    name: 'job_progress_detail',
+    up: (db) => {
+      const cols = db.prepare('PRAGMA table_info(jobs)').all() as { name: string }[];
+      if (cols.some((c) => c.name === 'progress_detail_json')) return;
+      db.exec(`ALTER TABLE jobs ADD COLUMN progress_detail_json TEXT
+        CHECK (progress_detail_json IS NULL OR json_valid(progress_detail_json))`);
+    },
+  },
 ];
 
 export function openDatabase(
