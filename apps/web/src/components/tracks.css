@@ -12,8 +12,8 @@
   font-size: 0.85rem;
 }
 .tracks-panel .btn-primary {
-  background: var(--mic);
-  color: #fff;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 .tracks-panel .btn-secondary {
   background: var(--neutral-bg);
@@ -50,7 +50,7 @@
   margin: 0.25rem 0;
 }
 .track .ok {
-  color: #15803d;
+  color: var(--ok);
 }
 .track .warn {
   color: var(--warn);
