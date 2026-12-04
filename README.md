@@ -421,6 +421,34 @@ Dans l'interface, la section **Clips** (sous « Revue des propositions ») perme
 opérations sans ligne de commande : audio exporté, cadrage, sous-titres, effets, durée, aperçu et
 export. Guide : [`docs/rendu-clips.md`](docs/rendu-clips.md).
 
+## Export brut (MP4 au format d'origine)
+
+Pour monter soi-même ailleurs : le panneau **Clips** propose, pour chaque proposition acceptée,
+**« Exporter le MP4 brut »**. On peut ajouter une marge avant et après, jusqu'à 60 s de chaque
+côté.
+
+**Ce que contient le fichier :**
+
+- **la vidéo de l'original copiée sans ré-encodage** : même format (16:9), même résolution, même
+  qualité, sans recadrage ni sous-titres incrustés ;
+- **une seule piste son**, mixée à partir des pistes autorisées à l'export. Les règles de
+  consentement sont les mêmes que pour le rendu : jamais de voix Discord sans accord, et un refus
+  explicite si aucune piste n'est autorisée.
+
+**Copie directe et image clé.** La coupe commence forcément sur une image clé. Le fichier démarre
+donc un peu avant le début demandé (souvent 1 à 2 s, parfois plus avec un MKV). Le décalage réel
+est indiqué. Le son et l'image restent synchronisés, ce que vérifient les tests sur des sources
+MKV, MP4 et MPEG-TS.
+
+**Où le trouver :** le fichier est écrit dans `storage/exports/brut/` et téléchargeable depuis
+l'interface. L'original n'est jamais modifié.
+
+| Méthode | Route                            | Rôle                                                                    |
+| ------- | -------------------------------- | ----------------------------------------------------------------------- |
+| POST    | `/api/proposals/:id/raw-export`  | Export `{ marginBeforeMs?, marginAfterMs? }` (202, ou 200 si réutilisé) |
+| GET     | `/api/proposals/:id/raw-exports` | Exports d'une proposition (état, bornes réelles, fichier)               |
+| GET     | `/api/raw-exports/:id/download`  | Téléchargement du MP4                                                   |
+
 ## Éditeur vidéo et bibliothèque de médias (étape 7)
 
 Lien « Ouvrir l’éditeur » d'un clip : timeline (coupes, arrêts sur image, vides), sous-titres

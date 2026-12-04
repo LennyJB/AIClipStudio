@@ -14,6 +14,7 @@ import { ExportAudioService } from './clips/export-audio';
 import { ClipProjectService } from './clips/service';
 import { RenderService } from './clips/render-service';
 import { ContentTypeService } from './content/service';
+import { RawExportService } from './clips/raw-export';
 
 export interface Services {
   runner: JobRunner;
@@ -31,6 +32,8 @@ export interface Services {
   assets: AssetService;
   /** Types de contenu et segmentation temporelle (étape 9). */
   contentTypes: ContentTypeService;
+  /** Export brut (MP4 au format d'origine, vidéo copiée, son mixé). */
+  rawExports: RawExportService;
 }
 
 export interface ServiceOptions {
@@ -62,6 +65,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
   const exportAudio = new ExportAudioService(ctx);
   const clips = new ClipProjectService(ctx, review, analysis, exportAudio);
   const assets = new AssetService(ctx);
+  const rawExports = new RawExportService(ctx, () => runner, clips.guard, exportAudio);
   clips.edits.assetGuard = (d) => assets.assertReferencable(d);
   const renders = new RenderService(ctx, clips, exportAudio, () => runner, assets);
   const editorMedia = new EditorMediaService(
@@ -80,6 +84,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
       ...analysis.handlers(),
       ...renders.handlers(),
       ...contentTypes.handlers(),
+      ...rawExports.handlers(),
     },
     {
       onSucceeded: async () => {
@@ -103,6 +108,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
     editorMedia,
     assets,
     contentTypes,
+    rawExports,
   };
 }
 
