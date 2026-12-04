@@ -5,6 +5,11 @@ export interface ResolvedTrack {
   audioIndex: number;
   role: TrackRole;
   roleSource: TrackRoleSource;
+  /**
+   * Piste « Jeu » déclarée par le créateur comme contenant des voix de joueurs à transcrire.
+   * Jamais déduit automatiquement ; sans effet sur les autres rôles.
+   */
+  transcribeVoices?: boolean;
 }
 
 /** Mots-clés reconnus dans le nom de piste OBS (insensible à la casse et aux accents). */
@@ -53,12 +58,18 @@ export function resolveTrackRoles(
 }
 
 /**
- * Pistes à transcrire : les voix séparées (micro, Discord) si elles existent —
- * cela donne naturellement « créateur » vs « coéquipiers ». Sinon, le mix.
+ * Pistes à transcrire : les voix séparées (micro, Discord, et « Jeu » quand le créateur y a
+ * déclaré des voix de joueurs) si elles existent — cela distingue naturellement le créateur, ses
+ * coéquipiers et les joueurs en jeu. Sinon, le mix.
  * La piste mix n'est jamais transcrite en plus des voix séparées (doublons).
  */
 export function selectTranscriptionTracks(tracks: readonly ResolvedTrack[]): ResolvedTrack[] {
-  const voices = tracks.filter((t) => t.role === 'mic' || t.role === 'discord');
+  const voices = tracks.filter(
+    (t) =>
+      t.role === 'mic' ||
+      t.role === 'discord' ||
+      (t.role === 'game' && t.transcribeVoices === true),
+  );
   if (voices.length) return voices;
   const mix = tracks.filter((t) => t.role === 'mix');
   if (mix.length) return mix.slice(0, 1);

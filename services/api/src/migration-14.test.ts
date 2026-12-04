@@ -10,9 +10,9 @@ const addRecording = (db: ReturnType<typeof openDatabase>, id = 'rec1') =>
     )
     .run(id, `fp-${id}`);
 
-describe('migration 14 : retrait des enregistrements', () => {
+describe('migration 14 : retrait des enregistrements, voix des joueurs en jeu', () => {
   it('appliquée sur une base v13 : enregistrements existants actifs (removed_at nul)', () => {
-    expect(MIGRATIONS[13]).toMatchObject({ version: 14, name: 'recording_removal' });
+    expect(MIGRATIONS[13]).toMatchObject({ version: 14, name: 'recording_removal_game_voices' });
     const db = openDatabase(':memory:', MIGRATIONS.slice(0, 13));
     addRecording(db);
     expect(migrate(db, MIGRATIONS.slice(0, 14))).toEqual([14]);
@@ -32,5 +32,24 @@ describe('migration 14 : retrait des enregistrements', () => {
       /ajout seul/u,
     );
     expect(() => db.prepare('DELETE FROM recording_removals').run()).toThrow(/ajout seul/u);
+  });
+
+  it('voix des joueurs : désactivées par défaut, valeurs contrôlées', () => {
+    const db = openDatabase(':memory:');
+    addRecording(db);
+    db.prepare(
+      `INSERT INTO audio_tracks (recording_id, audio_index, stream_index, role, role_source)
+       VALUES ('rec1', 0, 1, 'game', 'title')`,
+    ).run();
+    expect(db.prepare('SELECT transcribe_voices FROM audio_tracks').get()).toEqual({
+      transcribe_voices: 0,
+    });
+    expect(() => db.prepare('UPDATE audio_tracks SET transcribe_voices = 2').run()).toThrow(
+      /CHECK/u,
+    );
+    db.prepare(`INSERT INTO recording_analysis_settings (recording_id) VALUES ('rec1')`).run();
+    expect(
+      db.prepare('SELECT game_voices_text_allowed AS g FROM recording_analysis_settings').get(),
+    ).toEqual({ g: 0 });
   });
 });

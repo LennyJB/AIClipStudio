@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -26,10 +27,11 @@ let fx: Fixtures;
 let app: FastifyInstance;
 let services: Services;
 let db: Db;
+let config: ReturnType<typeof loadConfig>;
 
 async function setup() {
   const storage = await mkdtemp(path.join(tmpdir(), 'acs-tracks-'));
-  const config = loadConfig({
+  config = loadConfig({
     NODE_ENV: 'test',
     STORAGE_DIR: storage,
     FFMPEG_PATH: FFMPEG,
@@ -165,5 +167,38 @@ describe.skipIf(!enabled)('Pistes audio : vérification et correction des rôles
     ]);
     expect(o.tracks[0]!.usedForTranscription).toBe(false);
     expect(o.unconfirmed).toEqual([0, 1, 2]);
+  });
+
+  it('mesure de parole d’une piste : extraits locaux, part de parole, fichiers temporaires effacés', async () => {
+    process.env.FAKE_WHISPER_SCENARIO = JSON.stringify({ speechRatio: 0.4 });
+    await setup();
+    const rec = await importFile(fx.obsMkv);
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/recordings/${rec.id}/tracks/2/speech`,
+    });
+    expect(res.statusCode).toBe(202);
+    await services.runner.idle();
+    const o = await overview(rec.id);
+    const t = o.tracks[2] as TrackOverview & {
+      speech: { ratio: number; samples: unknown[]; sampledMs: number } | null;
+      speechJob: unknown;
+    };
+    expect(t.speech).toMatchObject({ ratio: 0.4 });
+    expect(t.speech!.samples.length).toBeGreaterThanOrEqual(1);
+    expect(t.speechJob).toBeNull();
+    expect((o.tracks[0] as unknown as { speech: unknown }).speech).toBeNull();
+    // Extraits temporaires jamais conservés.
+    expect(existsSync(path.join(config.paths.processing, rec.id, 'speech'))).toBe(false);
+  });
+
+  it('échantillons répartis sur l’enregistrement, bords exclus', async () => {
+    const { sampleStarts } = await import('./recordings/speech');
+    expect(sampleStarts(10_000)).toEqual([0]);
+    const s = sampleStarts(6 * 3_600_000);
+    expect(s).toHaveLength(12);
+    expect(s[0]).toBeGreaterThan(0);
+    expect(s.at(-1)! + 20_000).toBeLessThan(6 * 3_600_000);
+    expect([...s].sort((a, b) => a - b)).toEqual(s);
   });
 });

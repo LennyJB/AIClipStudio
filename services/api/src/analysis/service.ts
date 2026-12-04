@@ -18,6 +18,7 @@ import {
   contentMatters,
   contentWeightsAt,
   createPseudonymizer,
+  isTransmittable,
   loadContentProfiles,
   deepRequest,
   estimateTextTokens,
@@ -107,9 +108,26 @@ const SPEAKER_BY_ROLE: Partial<Record<TrackRole, Speaker>> = {
   unknown: 'mixed',
 };
 
+/**
+ * Locuteur d'une piste. La piste « Jeu » n'en a un (« joueurs en jeu ») que si le créateur y a
+ * déclaré des voix de joueurs : sinon c'est le son du jeu, jamais analysé comme une voix.
+ */
+function speakerOf(t: { role: TrackRole; transcribeVoices?: boolean }): Speaker | undefined {
+  if (t.role === 'game') return t.transcribeVoices ? 'players' : undefined;
+  return SPEAKER_BY_ROLE[t.role];
+}
+
 export const SettingsUpdateSchema = z
   .object({
     discordTextAllowed: z.boolean().optional(),
+    /** Accord DISTINCT pour le texte des joueurs en jeu (piste « Jeu » déclarée porteuse de voix). */
+    gameVoicesTextAllowed: z.boolean().optional(),
+    gameVoicesConsentNote: z
+      .string()
+      .trim()
+      .min(3, 'au moins 3 caractères : précisez qui a donné son accord, et quand')
+      .max(500)
+      .optional(),
     /** Obligatoire pour accorder la transmission du texte Discord : qui a donné son accord, quand. */
     discordConsentNote: z
       .string()
@@ -339,6 +357,22 @@ export class AnalysisService {
       s.discordConsentNote = null;
       s.discordConsentAt = null;
     }
+    if (u.gameVoicesTextAllowed === true) {
+      const note = u.gameVoicesConsentNote ?? s.gameVoicesConsentNote;
+      if (!note) {
+        throw new AppError(
+          'VALIDATION_FAILED',
+          'Accord des joueurs en jeu : précisez qui a donné son accord (note obligatoire)',
+        );
+      }
+      s.gameVoicesTextAllowed = true;
+      s.gameVoicesConsentNote = note;
+      s.gameVoicesConsentAt = new Date().toISOString();
+    } else if (u.gameVoicesTextAllowed === false) {
+      s.gameVoicesTextAllowed = false;
+      s.gameVoicesConsentNote = null;
+      s.gameVoicesConsentAt = null;
+    }
     if (u.facecamAllowed !== undefined) s.facecamAllowed = u.facecamAllowed;
     if (u.framingProfileId !== undefined && u.framingProfileId !== s.framingProfileId) {
       if (u.framingProfileId)
@@ -519,9 +553,7 @@ export class AnalysisService {
 
   /** Dernière transcription terminée de chaque piste de voix. */
   private selectTranscriptions(rec: RecordingDto): TranscriptionDto[] {
-    const voice = new Set(
-      rec.audioTracks.filter((t) => SPEAKER_BY_ROLE[t.role]).map((t) => t.audioIndex),
-    );
+    const voice = new Set(rec.audioTracks.filter((t) => speakerOf(t)).map((t) => t.audioIndex));
     const latest = new Map<number, TranscriptionDto>();
     for (const t of this.transcriptionRepo.listForRecording(rec.id)) {
       if (t.status !== 'completed' || !voice.has(t.audioIndex)) continue;
@@ -572,6 +604,14 @@ export class AnalysisService {
     const privacy = {
       discordTextAllowed: settings.discordTextAllowed,
       discordConsentAt: settings.discordConsentAt,
+      // Champs ajoutés SEULEMENT quand des voix de joueurs sont en jeu : sans elles, la clé
+      // d'entrée des analyses existantes reste identique (préparations réutilisées).
+      ...(settings.gameVoicesTextAllowed || rec.audioTracks.some((t) => t.transcribeVoices)
+        ? {
+            gameVoicesTextAllowed: settings.gameVoicesTextAllowed,
+            gameVoicesConsentAt: settings.gameVoicesConsentAt,
+          }
+        : {}),
       facecamAllowed: settings.facecamAllowed,
       framing: {
         profileId: settings.framingProfileId,
@@ -1106,11 +1146,14 @@ export class AnalysisService {
    */
   async buildContext(inp: Inputs) {
     const { rec, settings } = inp;
-    const policy = { discordTextAllowed: settings.discordTextAllowed };
+    const policy = {
+      discordTextAllowed: settings.discordTextAllowed,
+      gameVoicesTextAllowed: settings.gameVoicesTextAllowed,
+    };
     const pseudonymizer = createPseudonymizer(inp.privacyFile);
     const speakers = new Map<number, Speaker>();
     for (const t of rec.audioTracks) {
-      const sp = SPEAKER_BY_ROLE[t.role];
+      const sp = speakerOf(t);
       if (sp && inp.transcriptions.some((x) => x.audioIndex === t.audioIndex))
         speakers.set(t.audioIndex, sp);
     }
@@ -1436,23 +1479,26 @@ export class AnalysisService {
     }
 
     const tracks = rec.audioTracks.map((t) => {
-      const sp = SPEAKER_BY_ROLE[t.role];
+      const sp = speakerOf(t);
       const transcribed = inp.transcriptions.some((x) => x.audioIndex === t.audioIndex);
+      const allowed = sp !== undefined && isTransmittable(sp, policy);
       return {
         audioIndex: t.audioIndex,
         role: t.role,
-        textTransmitted: Boolean(
-          sp && transcribed && (sp === 'creator' || policy.discordTextAllowed),
-        ),
+        textTransmitted: Boolean(sp && transcribed && allowed),
         reason: !sp
-          ? 'piste sans voix'
+          ? t.role === 'game'
+            ? 'son du jeu (aucune voix de joueurs déclarée)'
+            : 'piste sans voix'
           : !transcribed
             ? 'aucune transcription terminée'
             : sp === 'creator'
               ? 'micro du créateur'
-              : policy.discordTextAllowed
+              : allowed
                 ? 'accord donné pour cet enregistrement'
-                : 'voix d’autres personnes : accord requis (seuls les instants de parole sont indiqués)',
+                : sp === 'players'
+                  ? 'voix des joueurs en jeu : accord requis (seuls les instants de parole sont indiqués)'
+                  : 'voix d’autres personnes : accord requis (seuls les instants de parole sont indiqués)',
         energyMeasured: energy.some((e) => e.audioIndex === t.audioIndex),
       };
     });
@@ -1475,6 +1521,8 @@ export class AnalysisService {
       privacy: {
         discordTextAllowed: policy.discordTextAllowed,
         discordConsentAt: settings.discordConsentAt,
+        gameVoicesTextAllowed: policy.gameVoicesTextAllowed,
+        gameVoicesConsentAt: settings.gameVoicesConsentAt,
         facecamAllowed: settings.facecamAllowed,
         framing: { profileId: settings.framingProfileId, status: inp.framingStatus },
         imagesSent: framesByRank.size > 0,

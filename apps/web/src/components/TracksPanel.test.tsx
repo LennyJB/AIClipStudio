@@ -148,4 +148,73 @@ describe('TracksPanel', () => {
     expect(await within(t).findByText('Position invalide (h:mm:ss)')).toBeTruthy();
     expect(prepare).not.toHaveBeenCalled();
   });
+
+  it('piste « Jeu » : mesure de la parole (aide) puis déclaration des voix par le créateur', async () => {
+    let speech: NonNullable<TrackOverview['speech']> | null = null;
+    let speechJob: NonNullable<TrackOverview['speechJob']> | null = null;
+    let voices = false;
+    const game = () =>
+      track({
+        audioIndex: 0,
+        role: 'game',
+        roleSource: 'override',
+        confirmed: true,
+        transcribeVoices: voices,
+        speech,
+        speechJob,
+      });
+    vi.spyOn(api, 'tracks').mockImplementation(async () => ({
+      tracks: [game()],
+      toTranscribe: [],
+      unconfirmed: [],
+    }));
+    const measure = vi.spyOn(api, 'measureSpeech').mockImplementation(async () => {
+      speechJob = { id: 'j', status: 'running', progress: 0.5, error: null };
+      setTimeout(() => {
+        speechJob = null;
+        speech = {
+          ratio: 0.18,
+          sampledMs: 240_000,
+          samples: new Array(12).fill({}),
+          measuredAt: 'x',
+        };
+      }, 5);
+      return { job: speechJob };
+    });
+    const declare = vi.spyOn(api, 'setTrackVoices').mockImplementation(async () => {
+      voices = true;
+      return { recording };
+    });
+    render(
+      <TracksPanel
+        recording={{ ...recording, audioTracks: [{ audioIndex: 0, role: 'game', title: null }] }}
+        onRecordingChange={vi.fn()}
+        pollMs={5}
+      />,
+    );
+    const box = await screen.findByTestId('game-voices-0');
+    expect(box.textContent).toContain('Parole non mesurée');
+    expect(box.textContent).toContain('pas une décision');
+    fireEvent.click(within(box).getByRole('button', { name: 'Mesurer la parole' }));
+    await waitFor(() => expect(box.textContent).toContain('18 %'));
+    expect(box.textContent).toContain('12 extrait(s)');
+    expect(measure).toHaveBeenCalledWith('rec-1', 0);
+    // Jamais coché automatiquement, même avec de la parole mesurée.
+    const check = within(box).getByRole('checkbox');
+    expect(check).toHaveProperty('checked', false);
+    fireEvent.click(check);
+    await waitFor(() => expect(declare).toHaveBeenCalledWith('rec-1', 0, true));
+    await waitFor(() => expect(box.textContent).toContain('joueurs en jeu'));
+  });
+
+  it('aucune mesure ni case pour une piste qui n’est pas « Jeu »', async () => {
+    vi.spyOn(api, 'tracks').mockResolvedValue({
+      tracks: [track({ audioIndex: 0, role: 'mic' })],
+      toTranscribe: [],
+      unconfirmed: [0],
+    });
+    render(<TracksPanel recording={recording} onRecordingChange={vi.fn()} />);
+    await screen.findByTestId('track-0');
+    expect(screen.queryByTestId('game-voices-0')).toBeNull();
+  });
 });

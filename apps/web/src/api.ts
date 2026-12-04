@@ -27,6 +27,8 @@ export interface AudioTrack {
   channels?: number | null;
   sampleRate?: number | null;
   startOffsetSec?: number;
+  /** Piste « Jeu » déclarée par le créateur comme contenant des voix de joueurs. */
+  transcribeVoices?: boolean;
 }
 
 export interface Recording {
@@ -115,6 +117,12 @@ export interface TrackOverview {
   usedForEditing: boolean;
   transcription: { id: string; model: string; status: string; completedAt: string | null } | null;
   needsTranscription: boolean;
+  /** Piste « Jeu » déclarée par le créateur comme contenant des voix de joueurs. */
+  transcribeVoices?: boolean;
+  /** Dernière mesure de parole (extraits locaux), null si jamais mesurée. */
+  speech?: { ratio: number; sampledMs: number; samples: unknown[]; measuredAt: string } | null;
+  /** Mesure en cours, s'il y en a une. */
+  speechJob?: Job | null;
 }
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'interrupted' | 'cancelled';
@@ -237,6 +245,22 @@ export const api = {
     getJson<{ tracks: TrackOverview[]; toTranscribe: number[]; unconfirmed: number[] }>(
       `/api/recordings/${recordingId}/tracks`,
     ),
+  /** Mesure de parole d'une piste (aide à la décision, jamais une décision). */
+  measureSpeech: (recordingId: string, audioIndex: number) =>
+    getJson<{ job: Job }>(
+      `/api/recordings/${recordingId}/tracks/${audioIndex}/speech`,
+      send('POST', {}),
+    ),
+  /** Déclare (ou retire) des voix de joueurs à transcrire sur une piste « Jeu ». */
+  setTrackVoices: (recordingId: string, audioIndex: number, transcribeVoices: boolean) =>
+    getJson<{ recording: Recording }>(
+      `/api/recordings/${recordingId}/tracks/${audioIndex}/voices`,
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ transcribeVoices }),
+      },
+    ),
   /** Prépare l'extrait d'écoute (30 s) d'une piste à partir de `startMs`. */
   prepareTrackPreview: (recordingId: string, audioIndex: number, startMs: number) =>
     getJson<{ status: 'ready' | 'pending'; job?: Job | null; startMs: number; endMs: number }>(
@@ -312,6 +336,9 @@ export interface AnalysisSettings {
   discordTextAllowed: boolean;
   discordConsentNote: string | null;
   discordConsentAt: string | null;
+  /** Accord DISTINCT pour le texte des joueurs en jeu (piste « Jeu » déclarée porteuse de voix). */
+  gameVoicesTextAllowed?: boolean;
+  gameVoicesConsentNote?: string | null;
   facecamAllowed: boolean;
   framingProfileId: string | null;
   framingValidatedAt: string | null;

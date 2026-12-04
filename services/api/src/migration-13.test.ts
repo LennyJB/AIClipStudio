@@ -35,7 +35,7 @@ describe('migration 13 : progression détaillée des traitements', () => {
       CHECK (progress_detail_json IS NULL OR json_valid(progress_detail_json))`);
     addJob(db, 'j1');
     db.prepare(`UPDATE jobs SET progress_detail_json = '{"a":1}' WHERE id = 'j1'`).run();
-    expect(migrate(db, MIGRATIONS)).toEqual([13]);
+    expect(migrate(db, MIGRATIONS.slice(0, 13))).toEqual([13]);
     expect(db.prepare(`SELECT progress_detail_json AS d FROM jobs`).get()).toEqual({
       d: '{"a":1}',
     });

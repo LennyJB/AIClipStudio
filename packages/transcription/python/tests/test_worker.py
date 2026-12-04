@@ -320,3 +320,17 @@ def test_diagnostic_signale_chaque_bibliotheque_nvidia_manquante():
 def test_diagnostic_hors_windows_ne_cherche_pas_de_dll():
     info = w.diagnose([], platform="linux", load_library=lambda name: (_ for _ in ()).throw(AssertionError))
     assert info["libraries"] == {} and info["missingLibraries"] == []
+
+
+def test_mesure_de_parole_par_extrait(tmp_path):
+    a = make_wav(tmp_path / "a.wav", 2)
+    b = make_wav(tmp_path / "b.wav", 1)
+    # Faux VAD : une plage de parole de 0,5 s dans chaque extrait (en échantillons 16 kHz).
+    res = w.measure_speech([a, b], vad_fn=lambda audio: [{"start": 0, "end": w.SAMPLE_RATE // 2}])
+    assert res == {"files": [{"totalMs": 2000, "speechMs": 500}, {"totalMs": 1000, "speechMs": 500}]}
+
+
+def test_mesure_de_parole_jamais_au_dela_de_la_duree(tmp_path):
+    a = make_wav(tmp_path / "a.wav", 1)
+    res = w.measure_speech([a], vad_fn=lambda audio: [{"start": 0, "end": 10 * w.SAMPLE_RATE}])
+    assert res["files"][0] == {"totalMs": 1000, "speechMs": 1000}

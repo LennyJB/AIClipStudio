@@ -1105,10 +1105,19 @@ export const MIGRATIONS: readonly Migration[] = [
     // d'export). Ses données régénérables ou dérivées sont effacées par le service de retrait ;
     // l'original et les exports ne sont jamais touchés. Un réimport du même fichier le rétablit.
     // Chaque retrait et rétablissement est tracé dans un journal en ajout seul.
+    // Voix des joueurs EN JEU : le créateur déclare qu'une piste « Jeu » contient des voix à
+    // transcrire (jamais automatique) ; leur texte n'est transmis à Claude qu'avec un accord
+    // explicite, propre à l'enregistrement, distinct de l'accord Discord.
     version: 14,
-    name: 'recording_removal',
+    name: 'recording_removal_game_voices',
     sql: `
       ALTER TABLE recordings ADD COLUMN removed_at TEXT;
+      ALTER TABLE audio_tracks ADD COLUMN transcribe_voices INTEGER NOT NULL DEFAULT 0
+        CHECK (transcribe_voices IN (0,1));
+      ALTER TABLE recording_analysis_settings ADD COLUMN game_voices_text_allowed INTEGER NOT NULL
+        DEFAULT 0 CHECK (game_voices_text_allowed IN (0,1));
+      ALTER TABLE recording_analysis_settings ADD COLUMN game_voices_consent_note TEXT;
+      ALTER TABLE recording_analysis_settings ADD COLUMN game_voices_consent_at TEXT;
       CREATE TABLE recording_removals (
         id            INTEGER PRIMARY KEY AUTOINCREMENT,
         recording_id  TEXT NOT NULL REFERENCES recordings(id),

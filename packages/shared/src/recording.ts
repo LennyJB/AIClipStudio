@@ -34,7 +34,8 @@ export type JobType =
   | 'thumbnail_sprite'
   | 'detect_content_types'
   | 'analyze_style_reference'
-  | 'export_raw_clip';
+  | 'export_raw_clip'
+  | 'measure_track_speech';
 
 /**
  * File d'exécution :

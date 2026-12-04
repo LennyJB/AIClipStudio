@@ -128,6 +128,98 @@ function TrackListen({
   );
 }
 
+/**
+ * Piste « Jeu » : mesure de la parole (aide) et déclaration des voix de joueurs (décision du
+ * créateur, jamais automatique). Les voix déclarées sont transcrites et analysées à part
+ * (« joueurs en jeu ») ; leur texte n'est envoyé à Claude qu'avec un accord propre.
+ */
+function GameVoices({
+  recordingId,
+  track,
+  pollMs,
+  onChanged,
+}: {
+  recordingId: string;
+  track: TrackOverview;
+  pollMs: number;
+  onChanged: () => Promise<TrackOverview | undefined>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const measuring = busy || Boolean(track.speechJob);
+
+  const measure = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.measureSpeech(recordingId, track.audioIndex);
+      for (;;) {
+        await new Promise((r) => setTimeout(r, pollMs));
+        const t = await onChanged();
+        if (!t?.speechJob) break;
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const declare = async (value: boolean) => {
+    setError(null);
+    try {
+      await api.setTrackVoices(recordingId, track.audioIndex, value);
+      await onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const s = track.speech ?? null;
+  const samples = s ? s.samples.length : 0;
+  return (
+    <div className="game-voices" data-testid={`game-voices-${track.audioIndex}`}>
+      <p className="small">
+        {s ? (
+          <>
+            Parole détectée sur <strong>{Math.round(s.ratio * 100)} %</strong> de {samples}{' '}
+            extrait(s) de 20 s répartis sur l’enregistrement.
+          </>
+        ) : (
+          'Parole non mesurée.'
+        )}{' '}
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={measuring}
+          onClick={() => void measure()}
+        >
+          {measuring ? 'Mesure en cours…' : s ? 'Mesurer à nouveau' : 'Mesurer la parole'}
+        </button>
+      </p>
+      <p className="small muted">
+        Une mesure, pas une décision : des dialogues de personnages ou une cinématique comptent
+        aussi comme de la parole. Écoutez la piste avant de cocher.
+      </p>
+      <label className="small">
+        <input
+          type="checkbox"
+          checked={track.transcribeVoices === true}
+          onChange={(e) => void declare(e.target.checked)}
+        />{' '}
+        Cette piste contient des voix de joueurs à transcrire (chat vocal du jeu)
+      </label>
+      {track.transcribeVoices && (
+        <p className="small muted">
+          Transcrite et analysée à part (« joueurs en jeu »). Leur texte n’est envoyé à Claude
+          qu’avec leur accord, à donner dans « Analyse éditoriale ».
+        </p>
+      )}
+      {error && <p className="error small">{error}</p>}
+    </div>
+  );
+}
+
 interface Props {
   recording: Recording;
   onRecordingChange: (r: Recording) => void;
@@ -264,6 +356,19 @@ export function TracksPanel({ recording, onRecordingChange, pollMs = 1000 }: Pro
                   : 'non transcrite par défaut'}
                 {t.usedForEditing ? ' · utilisée au montage' : ''}
               </p>
+              {t.role === 'game' && roles[i] === 'game' && (
+                <GameVoices
+                  recordingId={recording.id}
+                  track={t}
+                  pollMs={pollMs}
+                  onChanged={async () => {
+                    const r = await fetchTracks();
+                    setTracks(r.tracks);
+                    setToTranscribe(r.toTranscribe);
+                    return r.tracks.find((x) => x.audioIndex === t.audioIndex);
+                  }}
+                />
+              )}
               <TrackListen recordingId={recording.id} audioIndex={t.audioIndex} pollMs={pollMs} />
             </li>
           ))}

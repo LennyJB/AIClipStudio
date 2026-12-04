@@ -61,3 +61,8 @@
 .track-listen audio {
   height: 2rem;
 }
+.game-voices {
+  border-left: 3px solid var(--warn);
+  padding: 0.2rem 0 0.2rem 0.6rem;
+  margin: 0.3rem 0;
+}

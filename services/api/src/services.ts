@@ -17,6 +17,7 @@ import { ContentTypeService } from './content/service';
 import { WindowsFilePicker, type FilePicker } from './recordings/file-picker';
 import { SourceLocations } from './recordings/source-location';
 import { RecordingRemovalService } from './recordings/removal';
+import { TrackSpeechService } from './recordings/speech';
 import { StyleService } from './style/service';
 import { RawExportService } from './clips/raw-export';
 
@@ -42,6 +43,8 @@ export interface Services {
   sourceLocations: SourceLocations;
   /** Retrait d'un enregistrement (données dérivées effacées, original et exports conservés). */
   removal: RecordingRemovalService;
+  /** Mesure de parole d'une piste (aide pour déclarer des voix sur la piste « Jeu »). */
+  speech: TrackSpeechService;
   /** Apprentissage du style de montage (étape 10). */
   style: StyleService;
   /** Export brut (MP4 au format d'origine, vidéo copiée, son mixé). */
@@ -79,6 +82,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
   const exportAudio = new ExportAudioService(ctx);
   const clips = new ClipProjectService(ctx, review, analysis, exportAudio);
   const assets = new AssetService(ctx);
+  const speech = new TrackSpeechService(ctx, () => runner);
   const rawExports = new RawExportService(ctx, () => runner, clips.guard, exportAudio);
   clips.edits.assetGuard = (d) => assets.assertReferencable(d);
   const style = new StyleService(
@@ -107,6 +111,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
       ...contentTypes.handlers(),
       ...style.handlers(),
       ...rawExports.handlers(),
+      ...speech.handlers(),
     },
     {
       onSucceeded: async () => {
@@ -133,6 +138,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
     filePicker: opts.filePicker ?? new WindowsFilePicker(),
     sourceLocations: new SourceLocations(),
     removal: new RecordingRemovalService(ctx),
+    speech,
     style,
     rawExports,
   };

@@ -475,7 +475,36 @@ def diagnose(dll_dirs: list, platform: Optional[str] = None, load_library=None) 
     return info
 
 
+def measure_speech(paths: list, vad_fn=None) -> dict:
+    """
+    Part de PAROLE de chaque extrait WAV (16 kHz mono), mesurée par le détecteur de parole de
+    Faster-Whisper (Silero VAD), sans transcription ni modèle Whisper. Sert uniquement d'aide :
+    le créateur décide seul si une piste contient des voix à transcrire.
+    """
+    if vad_fn is None:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+        def vad_fn(audio):
+            return get_speech_timestamps(audio, VadOptions(threshold=0.5, min_speech_duration_ms=250))
+
+    files = []
+    for p in paths:
+        audio = read_wav_slice(p, 0, 10**12)
+        total_ms = int(len(audio) * 1000 / SAMPLE_RATE)
+        speech_ms = 0
+        for ts in vad_fn(audio) if len(audio) else []:
+            speech_ms += int((int(ts["end"]) - int(ts["start"])) * 1000 / SAMPLE_RATE)
+        files.append({"totalMs": total_ms, "speechMs": min(total_ms, max(0, speech_ms))})
+    return {"files": files}
+
+
 def main() -> int:
+    if "--speech" in sys.argv[1:]:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        paths = sys.argv[sys.argv.index("--speech") + 1 :]
+        print(json.dumps(measure_speech(paths)))
+        return 0
     if "--diagnose" in sys.argv[1:]:
         dirs = register_nvidia_dll_dirs()
         print(json.dumps(diagnose(dirs), ensure_ascii=False))

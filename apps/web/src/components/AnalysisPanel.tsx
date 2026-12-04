@@ -35,6 +35,7 @@ export function AnalysisPanel({ recording, pollMs = 1000 }: Props) {
   const [settings, setSettings] = useState<AnalysisSettings | null>(null);
   const [profiles, setProfiles] = useState<FramingProfile[]>([]);
   const [note, setNote] = useState('');
+  const [gameNote, setGameNote] = useState('');
   const [profileId, setProfileId] = useState('');
   const [previewAt, setPreviewAt] = useState('');
   const [preview, setPreview] = useState<FramingPreview | null>(null);
@@ -191,6 +192,47 @@ export function AnalysisPanel({ recording, pollMs = 1000 }: Props) {
                 Autoriser le texte Discord pour cet enregistrement
               </button>
             </span>
+          )}
+          {recording.audioTracks.some((t) => t.transcribeVoices) && (
+            <div data-testid="game-voices-consent">
+              <p>
+                Joueurs en jeu (piste « Jeu ») :{' '}
+                <strong>
+                  {settings.gameVoicesTextAllowed ? 'texte transmis' : 'texte non transmis'}
+                </strong>
+                {settings.gameVoicesTextAllowed && settings.gameVoicesConsentNote && (
+                  <span className="muted"> (accord : {settings.gameVoicesConsentNote})</span>
+                )}
+                <span className="small muted">
+                  {' '}
+                  — accord distinct de celui de Discord ; sans lui, seuls les instants où ils
+                  parlent sont indiqués.
+                </span>
+              </p>
+              {settings.gameVoicesTextAllowed ? (
+                <button type="button" onClick={() => void update({ gameVoicesTextAllowed: false })}>
+                  Retirer l’accord des joueurs en jeu
+                </button>
+              ) : (
+                <span className="toolbar">
+                  <input
+                    aria-label="Note d’accord des joueurs en jeu"
+                    placeholder="Qui a donné son accord, et quand"
+                    value={gameNote}
+                    onChange={(e) => setGameNote(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    disabled={gameNote.trim().length < 3}
+                    onClick={() =>
+                      void update({ gameVoicesTextAllowed: true, gameVoicesConsentNote: gameNote })
+                    }
+                  >
+                    Autoriser le texte des joueurs en jeu pour cet enregistrement
+                  </button>
+                </span>
+              )}
+            </div>
           )}
           <p>
             <label>

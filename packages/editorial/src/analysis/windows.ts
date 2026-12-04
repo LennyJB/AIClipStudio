@@ -9,7 +9,7 @@
  * repérage global sur le texte (étape 4b) de la trouver.
  */
 import { mergeIntervals, type Signal } from './signals';
-import type { AnalysisSegment, TimeRange } from './types';
+import { isOtherVoice, type AnalysisSegment, type TimeRange } from './types';
 
 export const BIN_MS = 5000;
 /** Chaque case est évaluée sur ±1 case (15 s) : une interaction s'étale dans le temps. */
@@ -119,7 +119,7 @@ export function scoreBins(
         break;
       case 'question': {
         // Question suivie, dans les 6 s, d'une prise de parole de l'autre interlocuteur.
-        if (sig.speaker !== 'creator' && sig.speaker !== 'teammates') break;
+        if (sig.speaker !== 'creator' && !isOtherVoice(sig.speaker)) break;
         const hit = turns.some(
           (t) =>
             t.speaker !== sig.speaker &&

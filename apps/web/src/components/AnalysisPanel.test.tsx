@@ -153,6 +153,38 @@ describe('AnalysisPanel', () => {
     expect(await screen.findByText('texte transmis')).toBeTruthy();
   });
 
+  it('joueurs en jeu : accord distinct, proposé seulement si une piste Jeu porte des voix', async () => {
+    render(<AnalysisPanel recording={recording} />);
+    await screen.findAllByText('texte non transmis');
+    expect(screen.queryByTestId('game-voices-consent')).toBeNull();
+    cleanup();
+    render(
+      <AnalysisPanel
+        recording={{
+          ...recording,
+          audioTracks: [
+            { audioIndex: 0, role: 'mic', title: 'Micro' },
+            { audioIndex: 1, role: 'game', title: 'Jeu', transcribeVoices: true },
+          ],
+        }}
+      />,
+    );
+    const box = await screen.findByTestId('game-voices-consent');
+    expect(box.textContent).toContain('accord distinct de celui de Discord');
+    const allow = screen.getByRole('button', { name: /Autoriser le texte des joueurs en jeu/ });
+    expect((allow as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Note d’accord des joueurs en jeu'), {
+      target: { value: 'joueurs de la partie, 04/12' },
+    });
+    fireEvent.click(allow);
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === 'PUT').at(-1)?.body).toEqual({
+        gameVoicesTextAllowed: true,
+        gameVoicesConsentNote: 'joueurs de la partie, 04/12',
+      }),
+    );
+  });
+
   it('cadrage : aucune image sans profil ; validation impossible avant un aperçu', async () => {
     render(<AnalysisPanel recording={recording} />);
     expect(await screen.findByText(/aucun profil : aucune image envoyée/)).toBeTruthy();

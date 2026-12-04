@@ -32,6 +32,7 @@ const StemsBody = z
   .refine((b) => b.srcEndMs > b.srcStartMs, 'srcEndMs doit être supérieur à srcStartMs');
 const IdParams = z.object({ id: z.uuid() });
 const RemovalBody = z.object({ confirmFileName: z.string().min(1).max(512) }).strict();
+const VoicesBody = z.object({ transcribeVoices: z.boolean() }).strict();
 const TrackParams = z.object({ id: z.uuid(), audioIndex: z.coerce.number().int().min(0).max(63) });
 const PreviewBody = z.object({ startMs: z.number().int().nonnegative() }).strict();
 const PreviewQuery = z.object({ startMs: z.coerce.number().int().nonnegative() }).strict();
@@ -139,12 +140,44 @@ export function registerRecordingRoutes(app: FastifyInstance, ctx: AppContext, s
   app.get('/api/recordings/:id/tracks', async (req) => {
     const { id } = parse(IdParams, req.params);
     const rec = getOr404(id);
-    const tracks = tracksOverview(rec.audioTracks, transcriptions.repo.listForRecording(id));
+    const measures = services.speech.latest(id);
+    const measuring = services.speech.active(id);
+    const tracks = tracksOverview(rec.audioTracks, transcriptions.repo.listForRecording(id)).map(
+      (t) => ({
+        ...t,
+        speech: measures.get(t.audioIndex) ?? null,
+        speechJob: measuring.get(t.audioIndex) ?? null,
+      }),
+    );
     return {
       tracks,
       toTranscribe: tracks.filter((t) => t.needsTranscription).map((t) => t.audioIndex),
       unconfirmed: tracks.filter((t) => !t.confirmed).map((t) => t.audioIndex),
     };
+  });
+
+  /**
+   * Le créateur déclare (ou retire) des voix de joueurs à transcrire sur une piste « Jeu ».
+   * Jamais automatique : la mesure de parole n'est qu'une aide à la décision.
+   */
+  app.patch('/api/recordings/:id/tracks/:audioIndex/voices', async (req) => {
+    const { id, audioIndex } = parse(TrackParams, req.params);
+    const { transcribeVoices } = parse(VoicesBody, req.body);
+    getOr404(id);
+    recordings.setTranscribeVoices(id, audioIndex, transcribeVoices);
+    req.log.info({ recordingId: id, audioIndex, transcribeVoices }, 'Voix de joueurs (piste Jeu)');
+    return { recording: getOr404(id) };
+  });
+
+  /**
+   * Mesure de parole d'une piste (12 extraits de 20 s, détecteur local) : aide à la décision,
+   * jamais une décision. 202 : traitement lancé (ou rejoint).
+   */
+  app.post('/api/recordings/:id/tracks/:audioIndex/speech', async (req, reply) => {
+    const { id, audioIndex } = parse(TrackParams, req.params);
+    getOr404(id);
+    const res = services.speech.request(id, audioIndex);
+    return reply.status(202).send(res);
   });
 
   /** Fenêtre d'écoute d'une piste : 30 s à partir de `startMs`, bornée à l'enregistrement. */
