@@ -165,7 +165,8 @@ export class TranscriptionService {
   ): Promise<TranscriptionRequestResult> {
     const rec = this.recordings.get(recordingId);
     const src = this.recordings.getSource(recordingId);
-    if (!rec || !src) throw new AppError('NOT_FOUND', 'Enregistrement introuvable');
+    if (!rec || !src || rec.removedAt)
+      throw new AppError('NOT_FOUND', 'Enregistrement introuvable');
     let tracks = selectTranscriptionTracks(rec.audioTracks);
     if (req.audioIndexes) {
       const wanted = [...new Set(req.audioIndexes)].sort((a, b) => a - b);

@@ -168,7 +168,7 @@ export function blockFeatures(input: ContentDetectionInput): BlockFeatures[] {
   const cues = compileCues(input.profiles);
   const separate =
     input.segments.some((s) => s.speaker === 'creator') ||
-    input.segments.some((s) => s.speaker === 'teammates');
+    input.segments.some((s) => s.speaker === 'teammates' || s.speaker === 'players');
   const speech = mergeIntervals(
     input.segments.map((s) => ({ startMs: s.startMs, endMs: s.endMs })),
     250,
@@ -184,7 +184,7 @@ export function blockFeatures(input: ContentDetectionInput): BlockFeatures[] {
       const o = overlap(b, s.startMs, s.endMs);
       if (o <= 0) continue;
       if (s.speaker === 'creator') creatorMs += o;
-      else if (s.speaker === 'teammates') teamMs += o;
+      else if (s.speaker === 'teammates' || s.speaker === 'players') teamMs += o;
       // Le texte compte dans le bloc où le segment commence (pas de double comptage).
       if (s.startMs >= b.startMs && s.startMs < b.endMs) texts.push(s.text);
     }

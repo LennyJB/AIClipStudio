@@ -328,11 +328,16 @@ export class DerivativeService {
   }
 
   /**
-   * Extrait d'écoute d'un passage (revue, étape 5) : piste « tout » (rôle mix) uniquement, WAV mono
-   * 48 kHz, sur la plage demandée. Aucune forme d'onde. Original en lecture seule, cache commun.
+   * Extrait d'écoute d'un passage, WAV mono 48 kHz, sur la plage demandée. Aucune forme d'onde.
+   * Original en lecture seule, cache commun. Par défaut la piste « tout » (revue, étape 5) ;
+   * `audioIndex` : une piste précise (vérification des rôles des pistes). Écoute LOCALE seulement.
    */
-  requestPreviewAudio(recordingId: string, range: { startMs: number; endMs: number }) {
-    const { audioIndex } = this.previewTrack(recordingId, range);
+  requestPreviewAudio(
+    recordingId: string,
+    range: { startMs: number; endMs: number },
+    track?: number,
+  ) {
+    const { audioIndex } = this.previewTrack(recordingId, range, track);
     return this.requestAudio(recordingId, 'audio_stem', [audioIndex], range, 'interactive', range, {
       profile: 'preview',
       waveforms: false,
@@ -340,8 +345,8 @@ export class DerivativeService {
   }
 
   /** Extrait d'écoute déjà disponible (fichier présent), sans rien produire. */
-  findPreviewAudio(recordingId: string, range: { startMs: number; endMs: number }) {
-    const { audioIndex, fp } = this.previewTrack(recordingId, range);
+  findPreviewAudio(recordingId: string, range: { startMs: number; endMs: number }, track?: number) {
+    const { audioIndex, fp } = this.previewTrack(recordingId, range, track);
     return this.findUsable(
       recordingId,
       fp,
@@ -349,7 +354,11 @@ export class DerivativeService {
     );
   }
 
-  private previewTrack(recordingId: string, range: { startMs: number; endMs: number }) {
+  private previewTrack(
+    recordingId: string,
+    range: { startMs: number; endMs: number },
+    audioIndex?: number,
+  ) {
     const { rec, fp } = this.loadRecording(recordingId);
     if (
       !Number.isInteger(range.startMs) ||
@@ -359,6 +368,12 @@ export class DerivativeService {
       range.endMs - range.startMs > PREVIEW_MAX_MS
     ) {
       throw new AppError('VALIDATION_FAILED', 'Plage d’écoute invalide ou trop longue');
+    }
+    if (audioIndex !== undefined) {
+      if (!rec.audioTracks.some((t) => t.audioIndex === audioIndex)) {
+        throw new AppError('NOT_FOUND', `Piste ${audioIndex + 1} absente de cet enregistrement`);
+      }
+      return { audioIndex, fp };
     }
     const mix = rec.audioTracks.find((t) => t.role === 'mix');
     if (!mix) {
@@ -501,7 +516,12 @@ export class DerivativeService {
     recordingId: string,
     range: { startMs: number; endMs: number },
   ): Spec {
-    const params = { ...PROXY_PROFILE };
+    // Définition et encodeur réglables : ils entrent dans la clé (un réglage changé = nouveau proxy).
+    const params = {
+      ...PROXY_PROFILE,
+      height: this.ctx.config.editor.proxyHeight,
+      encoder: this.ctx.config.editor.proxyEncoder,
+    };
     const key = derivativeCacheKey({
       sourceFingerprint: fp,
       kind: 'video_proxy',
@@ -631,9 +651,15 @@ export class DerivativeService {
       windowEndMs: p.range.endMs,
       sourceFps: rec.video?.fps ?? null,
       probeBytes: this.ctx.config.render.probeBytes,
+      height: this.ctx.config.editor.proxyHeight,
+      encoder: this.ctx.config.editor.proxyEncoder,
       signal,
       onProgress: reportProgress,
     });
+    this.ctx.log.info(
+      { recordingId: rec.id, encoder: res.encoder, height: this.ctx.config.editor.proxyHeight },
+      'Vidéo de travail préparée',
+    );
     const d = this.repo.upsert({
       id: randomUUID(),
       cacheKey: spec.key,
@@ -820,6 +846,7 @@ export class DerivativeService {
       | 'detect_content_types'
       | 'analyze_style_reference'
       | 'export_raw_clip'
+      | 'measure_track_speech'
     >,
     JobHandler
   > {

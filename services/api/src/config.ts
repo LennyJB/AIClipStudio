@@ -143,7 +143,7 @@ export const EnvSchema = z.object({
     .enum(['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower'])
     .default('medium'),
   /** Hauteur de l'aperçu (largeur déduite en 9:16). */
-  RENDER_PREVIEW_HEIGHT: z.coerce.number().int().min(320).max(1920).default(960),
+  RENDER_PREVIEW_HEIGHT: z.coerce.number().int().min(320).max(1920).default(1920),
   /** Octets lus par FFmpeg à l'ouverture (zone de détection protégée par le manifeste). */
   RENDER_PROBE_BYTES: z.coerce.number().int().min(32).max(100_000_000).default(5_000_000),
   /**
@@ -152,6 +152,16 @@ export const EnvSchema = z.object({
    * la fenêtre de leur manifeste ; l'élargir crée un nouveau manifeste.
    */
   EDITOR_WINDOW_MARGIN_SEC: z.coerce.number().int().min(10).max(600).default(60),
+  /** Définition (hauteur) de la vidéo de travail de l'éditeur ; paire. */
+  EDITOR_PROXY_HEIGHT: z.coerce
+    .number()
+    .int()
+    .min(360)
+    .max(2160)
+    .refine((h) => h % 2 === 0, 'hauteur paire attendue')
+    .default(1080),
+  /** Encodeur de la vidéo de travail : auto (NVENC puis x264), nvenc, x264. */
+  EDITOR_PROXY_ENCODER: z.enum(['auto', 'nvenc', 'x264']).default('auto'),
   /**
    * Bibliothèque de médias (étape 7f) : limites d'un fichier importé. Au-delà : refus explicite.
    * Images : côté maximal en pixels ; sons : durée maximale (effets sonores courts uniquement).
@@ -274,6 +284,8 @@ export interface AppConfig {
   clipWindow: { marginMs: number; gridMs: number };
   editor: {
     windowMarginMs: number;
+    proxyHeight: number;
+    proxyEncoder: 'auto' | 'nvenc' | 'x264';
     /** Origines exactes de l'interface (`http://hôte:port`). */
     allowedOrigins: string[];
     /** En-têtes `Host` acceptés : DÉDUITS des origines (hôte:port), jamais d'autre liste. */
@@ -389,6 +401,8 @@ export function loadConfig(env: NodeJS.ProcessEnv, rootDir: string = ROOT_DIR): 
     },
     editor: {
       windowMarginMs: e.EDITOR_WINDOW_MARGIN_SEC * 1000,
+      proxyHeight: e.EDITOR_PROXY_HEIGHT,
+      proxyEncoder: e.EDITOR_PROXY_ENCODER,
       allowedOrigins: e.EDITOR_ALLOWED_ORIGINS,
       allowedHosts: e.EDITOR_ALLOWED_ORIGINS.map((o) => new URL(o).host),
     },

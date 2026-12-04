@@ -9,6 +9,10 @@ export interface AnalysisSettingsDto {
   discordTextAllowed: boolean;
   discordConsentNote: string | null;
   discordConsentAt: string | null;
+  /** Accord explicite, distinct, pour le texte des joueurs en jeu. */
+  gameVoicesTextAllowed: boolean;
+  gameVoicesConsentNote: string | null;
+  gameVoicesConsentAt: string | null;
   facecamAllowed: boolean;
   framingProfileId: string | null;
   framingProfileHash: string | null;
@@ -21,6 +25,9 @@ interface SettingsRow {
   discord_text_allowed: number;
   discord_consent_note: string | null;
   discord_consent_at: string | null;
+  game_voices_text_allowed: number;
+  game_voices_consent_note: string | null;
+  game_voices_consent_at: string | null;
   facecam_allowed: number;
   framing_profile_id: string | null;
   framing_profile_hash: string | null;
@@ -34,6 +41,9 @@ export const defaultSettings = (recordingId: string): AnalysisSettingsDto => ({
   discordTextAllowed: false,
   discordConsentNote: null,
   discordConsentAt: null,
+  gameVoicesTextAllowed: false,
+  gameVoicesConsentNote: null,
+  gameVoicesConsentAt: null,
   facecamAllowed: false,
   framingProfileId: null,
   framingProfileHash: null,
@@ -267,6 +277,9 @@ export class AnalysisRepository {
       discordTextAllowed: r.discord_text_allowed === 1,
       discordConsentNote: r.discord_consent_note,
       discordConsentAt: r.discord_consent_at,
+      gameVoicesTextAllowed: r.game_voices_text_allowed === 1,
+      gameVoicesConsentNote: r.game_voices_consent_note,
+      gameVoicesConsentAt: r.game_voices_consent_at,
       facecamAllowed: r.facecam_allowed === 1,
       framingProfileId: r.framing_profile_id,
       framingProfileHash: r.framing_profile_hash,
@@ -279,10 +292,15 @@ export class AnalysisRepository {
     this.db
       .prepare(
         `INSERT INTO recording_analysis_settings (recording_id, discord_text_allowed, discord_consent_note,
-           discord_consent_at, facecam_allowed, framing_profile_id, framing_profile_hash, framing_validated_at)
-         VALUES (@recordingId, @discord, @note, @consentAt, @facecam, @framingId, @framingHash, @validatedAt)
+           discord_consent_at, game_voices_text_allowed, game_voices_consent_note, game_voices_consent_at,
+           facecam_allowed, framing_profile_id, framing_profile_hash, framing_validated_at)
+         VALUES (@recordingId, @discord, @note, @consentAt, @game, @gameNote, @gameAt, @facecam,
+           @framingId, @framingHash, @validatedAt)
          ON CONFLICT(recording_id) DO UPDATE SET discord_text_allowed = excluded.discord_text_allowed,
            discord_consent_note = excluded.discord_consent_note, discord_consent_at = excluded.discord_consent_at,
+           game_voices_text_allowed = excluded.game_voices_text_allowed,
+           game_voices_consent_note = excluded.game_voices_consent_note,
+           game_voices_consent_at = excluded.game_voices_consent_at,
            facecam_allowed = excluded.facecam_allowed, framing_profile_id = excluded.framing_profile_id,
            framing_profile_hash = excluded.framing_profile_hash,
            framing_validated_at = excluded.framing_validated_at, updated_at = ${NOW}`,
@@ -292,6 +310,9 @@ export class AnalysisRepository {
         discord: s.discordTextAllowed ? 1 : 0,
         note: s.discordConsentNote,
         consentAt: s.discordConsentAt,
+        game: s.gameVoicesTextAllowed ? 1 : 0,
+        gameNote: s.gameVoicesConsentNote,
+        gameAt: s.gameVoicesConsentAt,
         facecam: s.facecamAllowed ? 1 : 0,
         framingId: s.framingProfileId,
         framingHash: s.framingProfileHash,

@@ -4,6 +4,8 @@ export interface HealthResponse {
   uptimeSeconds: number;
   database: 'ok';
   claudeConfigured: boolean;
+  /** Fenêtre native de sélection de fichiers disponible (Windows). */
+  filePicker?: boolean;
 }
 
 export async function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
@@ -25,6 +27,8 @@ export interface AudioTrack {
   channels?: number | null;
   sampleRate?: number | null;
   startOffsetSec?: number;
+  /** Piste « Jeu » déclarée par le créateur comme contenant des voix de joueurs. */
+  transcribeVoices?: boolean;
 }
 
 export interface Recording {
@@ -33,6 +37,9 @@ export interface Recording {
   durationSec: number | null;
   durationSource?: string | null;
   container?: string;
+  sizeBytes?: number;
+  /** Disque local, ou dossier synchronisé en ligne (Google Drive, OneDrive…). */
+  sourceLocation?: { kind: 'local' | 'cloud_sync'; provider: string | null };
   gameId: string;
   audioTracks: AudioTrack[];
   warnings?: string[];
@@ -76,6 +83,46 @@ export interface ComparisonGroup {
   transcriptions: Transcription[];
   /** Faux : périphériques différents, durées non comparables. */
   sameDevices: boolean;
+}
+
+/** Aperçu du retrait d'un enregistrement (voir `GET /api/recordings/:id/removal`). */
+export interface RemovalPreview {
+  recordingId: string;
+  fileName: string;
+  willDelete: {
+    transcriptions: number;
+    analyses: number;
+    proposals: number;
+    clipProjects: number;
+    renders: number;
+    contentDetections: number;
+    derivatives: number;
+    jobs: number;
+  };
+  kept: string[];
+  blockers: { kind: 'job' | 'render' | 'editor'; detail: string }[];
+}
+
+/** Piste et sa vérification (voir `GET /api/recordings/:id/tracks`). */
+export interface TrackOverview {
+  audioIndex: number;
+  role: string;
+  roleSource: string;
+  title: string | null;
+  codec: string | null;
+  channels: number | null;
+  sampleRate: number | null;
+  confirmed: boolean;
+  usedForTranscription: boolean;
+  usedForEditing: boolean;
+  transcription: { id: string; model: string; status: string; completedAt: string | null } | null;
+  needsTranscription: boolean;
+  /** Piste « Jeu » déclarée par le créateur comme contenant des voix de joueurs. */
+  transcribeVoices?: boolean;
+  /** Dernière mesure de parole (extraits locaux), null si jamais mesurée. */
+  speech?: { ratio: number; sampledMs: number; samples: unknown[]; measuredAt: string } | null;
+  /** Mesure en cours, s'il y en a une. */
+  speechJob?: Job | null;
 }
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'interrupted' | 'cancelled';
@@ -178,8 +225,57 @@ export const api = {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ roles }),
     }),
+  /**
+   * Importe un fichier local DÉSIGNÉ PAR LE SERVEUR (fenêtre de sélection native) : il est
+   * référencé, jamais copié ni modifié. Aucun chemin n'est saisi par l'utilisateur.
+   */
   importRecording: (body: { path: string; gameId?: string }) =>
     getJson<{ recording: Recording; created: boolean }>('/api/recordings', send('POST', body)),
+  /** Ce que le retrait effacera, ce qu'il conserve et ce qui l'empêche (ne modifie rien). */
+  removalPreview: (recordingId: string) =>
+    getJson<RemovalPreview>(`/api/recordings/${recordingId}/removal`),
+  /** Retrait confirmé par le nom exact du fichier (original et exports conservés). */
+  removeRecording: (recordingId: string, confirmFileName: string) =>
+    getJson<RemovalPreview & { removedAt: string }>(
+      `/api/recordings/${recordingId}/removal`,
+      send('POST', { confirmFileName }),
+    ),
+  /** Pistes : rôle, provenance, usage et transcriptions existantes. */
+  tracks: (recordingId: string) =>
+    getJson<{ tracks: TrackOverview[]; toTranscribe: number[]; unconfirmed: number[] }>(
+      `/api/recordings/${recordingId}/tracks`,
+    ),
+  /** Mesure de parole d'une piste (aide à la décision, jamais une décision). */
+  measureSpeech: (recordingId: string, audioIndex: number) =>
+    getJson<{ job: Job }>(
+      `/api/recordings/${recordingId}/tracks/${audioIndex}/speech`,
+      send('POST', {}),
+    ),
+  /** Déclare (ou retire) des voix de joueurs à transcrire sur une piste « Jeu ». */
+  setTrackVoices: (recordingId: string, audioIndex: number, transcribeVoices: boolean) =>
+    getJson<{ recording: Recording }>(
+      `/api/recordings/${recordingId}/tracks/${audioIndex}/voices`,
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ transcribeVoices }),
+      },
+    ),
+  /** Prépare l'extrait d'écoute (30 s) d'une piste à partir de `startMs`. */
+  prepareTrackPreview: (recordingId: string, audioIndex: number, startMs: number) =>
+    getJson<{ status: 'ready' | 'pending'; job?: Job | null; startMs: number; endMs: number }>(
+      `/api/recordings/${recordingId}/tracks/${audioIndex}/preview`,
+      send('POST', { startMs }),
+    ),
+  trackPreviewUrl: (recordingId: string, audioIndex: number, startMs: number) =>
+    `/api/recordings/${recordingId}/tracks/${audioIndex}/preview?startMs=${startMs}`,
+  /** Ouvre l'explorateur de Windows (sélection multiple) ; rien n'est importé à ce stade. */
+  pickFiles: () =>
+    getJson<{
+      cancelled: boolean;
+      files: { path: string; fileName: string }[];
+      rejected: { fileName: string; reason: string }[];
+    }>('/api/recordings/pick-files', send('POST', {})),
   transcriptionConfig: () => getJson<TranscriptionConfig>('/api/transcription/config'),
   transcriptions: (recordingId: string) =>
     getJson<{ transcriptions: Transcription[]; comparisons: ComparisonGroup[] }>(
@@ -240,6 +336,9 @@ export interface AnalysisSettings {
   discordTextAllowed: boolean;
   discordConsentNote: string | null;
   discordConsentAt: string | null;
+  /** Accord DISTINCT pour le texte des joueurs en jeu (piste « Jeu » déclarée porteuse de voix). */
+  gameVoicesTextAllowed?: boolean;
+  gameVoicesConsentNote?: string | null;
   facecamAllowed: boolean;
   framingProfileId: string | null;
   framingValidatedAt: string | null;
@@ -553,6 +652,8 @@ export interface ReviewList {
   runs: { id: string; status: string; createdAt: string }[];
   items: ReviewItem[];
   counts: Record<ReviewState | 'all', number>;
+  /** Mêmes compteurs, par onglet. Absent des anciennes réponses. */
+  countsByTier?: Record<'clip' | 'secondary', Record<ReviewState | 'all', number>>;
 }
 
 export interface ReviewDetail extends ReviewItem {
@@ -602,15 +703,18 @@ export interface DecisionRequest {
   reevaluate?: boolean;
 }
 
+interface AudioPreparationCommon {
+  /** Piste réellement écoutée. */
+  audioIndex: number;
+  /** Pistes de l'enregistrement, pour en choisir une autre. */
+  tracks: { audioIndex: number; role: string; title: string | null }[];
+  windowStartMs: number;
+  windowEndMs: number;
+}
+
 export type AudioPreparation =
-  | {
-      status: 'ready';
-      derivativeId: string;
-      durationMs: number | null;
-      windowStartMs: number;
-      windowEndMs: number;
-    }
-  | { status: 'pending'; job: Job | null; windowStartMs: number; windowEndMs: number };
+  | ({ status: 'ready'; derivativeId: string; durationMs: number | null } & AudioPreparationCommon)
+  | ({ status: 'pending'; job: Job | null } & AudioPreparationCommon);
 
 export const reviewApi = {
   list: (
@@ -637,10 +741,14 @@ export const reviewApi = {
     ),
   detach: (id: string, body: { requestId: string; comment?: string }) =>
     getJson<{ outcome: string }>(`/api/proposals/${id}/detach`, send('POST', body)),
-  prepareAudio: (id: string) =>
-    getJson<AudioPreparation>(`/api/proposals/${id}/audio`, send('POST', {})),
-  audioUrl: (id: string, derivativeId: string) =>
-    `/api/proposals/${id}/audio?v=${encodeURIComponent(derivativeId)}`,
+  /** Extrait d'écoute : piste choisie, sinon « Tout », sinon le micro (choix du serveur). */
+  prepareAudio: (id: string, audioIndex?: number) =>
+    getJson<AudioPreparation>(
+      `/api/proposals/${id}/audio`,
+      send('POST', audioIndex === undefined ? {} : { audioIndex }),
+    ),
+  audioUrl: (id: string, derivativeId: string, audioIndex: number) =>
+    `/api/proposals/${id}/audio?v=${encodeURIComponent(derivativeId)}&audioIndex=${audioIndex}`,
 };
 
 /* ------------------------------------------------------------------ */

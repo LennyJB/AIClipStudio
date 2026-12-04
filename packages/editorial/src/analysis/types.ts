@@ -3,15 +3,22 @@
  * millisecondes sur la timeline de l'enregistrement original.
  */
 
-/** Qui parle, d'après le rôle de la piste. */
-export type Speaker = 'creator' | 'teammates' | 'mixed';
+/**
+ * Qui parle, d'après le rôle de la piste : le créateur (micro), ses coéquipiers (Discord), les
+ * joueurs EN JEU (piste « Jeu » que le créateur a déclarée porteuse de voix), ou un mélange.
+ */
+export type Speaker = 'creator' | 'teammates' | 'players' | 'mixed';
 
 /** Code court affiché dans le contenu préparé. */
 export const SPEAKER_CODES: Record<Speaker, string> = {
   creator: 'MIC',
   teammates: 'DSC',
+  players: 'JEU',
   mixed: 'MIX',
 };
+
+/** Autres personnes que le créateur sur une piste SÉPARÉE (coéquipiers ou joueurs en jeu). */
+export const isOtherVoice = (s: Speaker | undefined) => s === 'teammates' || s === 'players';
 
 export interface AnalysisWord {
   startMs: number;

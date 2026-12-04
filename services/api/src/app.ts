@@ -12,6 +12,7 @@ import { registerStyleRoutes } from './routes/style';
 import { registerRawExportRoutes } from './routes/raw-export';
 import { registerEditorMediaRoutes } from './routes/editor-media';
 import { registerReviewRoutes } from './routes/review';
+import type { FilePicker } from './recordings/file-picker';
 import { registerRecordingRoutes } from './routes/recordings';
 import { registerStorageRoutes } from './routes/storage';
 import { createServices, recoverServices, type Services } from './services';
@@ -22,6 +23,8 @@ export interface AppDeps {
   db: Db;
   /** Modèle éditorial injecté (tests : faux modèle). Absent : Claude API si une clé existe. */
   model?: EditorialModel | null;
+  /** Sélecteur de fichiers injecté (tests). Absent : fenêtre native de Windows. */
+  filePicker?: FilePicker;
 }
 
 const APP_VERSION = '0.4.0';
@@ -82,13 +85,16 @@ const STATUS_BY_CODE: Partial<Record<AppErrorCode, number>> = {
   INTERNAL: 500,
 };
 
-export function buildApp({ config, db, model }: AppDeps): {
+export function buildApp({ config, db, model, filePicker }: AppDeps): {
   app: FastifyInstance;
   services: Services;
 } {
   const app = Fastify({ logger: loggerOptions(config), bodyLimit: 64 * 1024 });
   const ctx = { config, db, log: app.log };
-  const services = createServices(ctx, model === undefined ? {} : { model });
+  const services = createServices(ctx, {
+    ...(model === undefined ? {} : { model }),
+    ...(filePicker ? { filePicker } : {}),
+  });
   recoverServices(services);
 
   app.setErrorHandler((error, request, reply) => {
@@ -124,6 +130,8 @@ export function buildApp({ config, db, model }: AppDeps): {
       database: 'ok' as const,
       // Booléen uniquement : la clé elle-même ne quitte jamais le serveur.
       claudeConfigured: Boolean(config.claude.apiKey),
+      // Fenêtre native de sélection de fichiers disponible (Windows) : sinon, `npm run import`.
+      filePicker: services.filePicker.available,
     };
   });
 

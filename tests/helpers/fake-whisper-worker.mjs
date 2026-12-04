@@ -18,6 +18,18 @@ import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const scenario = JSON.parse(process.env.FAKE_WHISPER_SCENARIO ?? '{}');
+
+// Mesure de parole (`--speech f1 f2 …`) : part de parole simulée `speechRatio` (0 par défaut).
+const speechAt = process.argv.indexOf('--speech');
+if (speechAt !== -1) {
+  const files = process.argv.slice(speechAt + 1);
+  const ratio = scenario.speechRatio ?? 0;
+  process.stdout.write(
+    `${JSON.stringify({ files: files.map(() => ({ totalMs: 20000, speechMs: Math.round(20000 * ratio) })) })}
+`,
+  );
+  process.exit(0);
+}
 const emit = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
 const log = (m) => scenario.logFile && appendFileSync(scenario.logFile, `${JSON.stringify(m)}\n`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

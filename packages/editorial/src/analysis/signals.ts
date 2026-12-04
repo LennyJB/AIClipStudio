@@ -8,7 +8,13 @@
  * confiance ; le reste du moteur n'a pas à changer.
  */
 import { looksLikeInstruction } from './untrusted';
-import type { AnalysisSegment, EnergyTrack, Speaker, TimeRange } from './types';
+import {
+  isOtherVoice,
+  type AnalysisSegment,
+  type EnergyTrack,
+  type Speaker,
+  type TimeRange,
+} from './types';
 
 export type SignalKind =
   | 'turn_taking' //            changement d'interlocuteur (micro ↔ Discord)
@@ -139,8 +145,9 @@ export const transcriptSignalProvider: SignalProvider = {
     }
 
     // Tours de parole : un interlocuteur prend la parole moins de 3 s après l'autre.
-    // Seulement entre créateur et coéquipiers (la piste « tout » contient tout le monde).
-    const turns = sorted.filter((s) => s.speaker === 'creator' || s.speaker === 'teammates');
+    // Seulement entre pistes séparées : créateur, coéquipiers, joueurs en jeu (la piste « tout »
+    // contient tout le monde).
+    const turns = sorted.filter((s) => s.speaker === 'creator' || isOtherVoice(s.speaker));
     for (let i = 1; i < turns.length; i++) {
       const prev = turns[i - 1]!;
       const cur = turns[i]!;
@@ -158,10 +165,17 @@ export const transcriptSignalProvider: SignalProvider = {
       }
     }
 
-    // Parole simultanée (au moins 300 ms) entre créateur et coéquipiers, au niveau des mots.
-    const voice = (sp: Speaker) =>
-      mergeIntervals(sorted.filter((s) => s.speaker === sp).flatMap(speechIntervals), 150);
-    for (const r of mergeIntervals(intersect(voice('creator'), voice('teammates')), 500)) {
+    // Parole simultanée (au moins 300 ms) entre le créateur et les autres (coéquipiers ou joueurs
+    // en jeu), au niveau des mots.
+    const voice = (keep: (sp: Speaker) => boolean) =>
+      mergeIntervals(sorted.filter((s) => keep(s.speaker)).flatMap(speechIntervals), 150);
+    for (const r of mergeIntervals(
+      intersect(
+        voice((sp) => sp === 'creator'),
+        voice(isOtherVoice),
+      ),
+      500,
+    )) {
       if (r.endMs - r.startMs >= 300) {
         out.push({
           kind: 'simultaneous_speech',

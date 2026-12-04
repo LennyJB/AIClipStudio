@@ -2,15 +2,21 @@
  * Routes de la revue des propositions (étape 5). Tous les corps et paramètres sont validés par
  * des schémas Zod stricts. Aucune route n'appelle Claude.
  */
-import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Services } from '../services';
 import { DecisionBodySchema, DetachBodySchema, ListQuerySchema } from '../review/service';
-import { decideRange, rangeHeaders } from '../review/http-range';
+import { sendWav } from '../review/send-wav';
 import { parse } from './validation';
 
 const IdParams = z.object({ id: z.uuid() });
+const AudioBody = z.object({ audioIndex: z.number().int().min(0).max(63).optional() }).strict();
+const AudioQuery = z
+  .object({
+    v: z.string().max(200).optional(),
+    audioIndex: z.coerce.number().int().min(0).max(63).optional(),
+  })
+  .strict();
 
 export function registerReviewRoutes(app: FastifyInstance, services: Services) {
   const { review } = services;
@@ -55,42 +61,19 @@ export function registerReviewRoutes(app: FastifyInstance, services: Services) {
     return review.detach(id, parse(DetachBodySchema, req.body ?? {}), 'ui');
   });
 
-  /** Prépare l'extrait d'écoute de la piste « tout » (200 prêt, 202 en cours). */
+  /** Prépare l'extrait d'écoute d'une piste (« tout » par défaut, sinon le micro) : 200 prêt, 202 en cours. */
   app.post('/api/proposals/:id/audio', async (req, reply) => {
     const { id } = parse(IdParams, req.params);
-    const res = review.prepareAudio(id);
+    const { audioIndex } = parse(AudioBody, req.body ?? {});
+    const res = review.prepareAudio(id, audioIndex);
     return reply.status(res.status === 'ready' ? 200 : 202).send(res);
   });
 
   /** Lecture de l'extrait, avec requêtes partielles (Range). HEAD : mêmes en-têtes, sans corps. */
   app.get('/api/proposals/:id/audio', async (req, reply) => {
     const { id } = parse(IdParams, req.params);
-    const { handle, size } = await review.openAudio(id);
-    const header = (n: string) => {
-      const v = req.headers[n];
-      return Array.isArray(v) ? v[0] : v;
-    };
-    const decision = decideRange(header('range'), size, header('if-range'));
-    reply.headers({
-      'content-type': 'audio/wav',
-      'accept-ranges': 'bytes',
-      'cache-control': 'no-store',
-      'x-content-type-options': 'nosniff',
-      'content-disposition': 'inline',
-      ...rangeHeaders(decision, size),
-    });
-    const status =
-      decision.kind === 'unsatisfiable' ? 416 : decision.kind === 'partial' ? 206 : 200;
-    if (decision.kind === 'unsatisfiable' || req.method === 'HEAD' || size === 0) {
-      await handle.close();
-      // Un flux vide conserve le Content-Length annoncé (taille réelle pour HEAD).
-      return reply.status(status).send(Readable.from([]));
-    }
-    const stream =
-      decision.kind === 'partial'
-        ? handle.createReadStream({ start: decision.start, end: decision.end })
-        : handle.createReadStream();
-    return reply.status(status).send(stream);
+    const { audioIndex } = parse(AudioQuery, req.query);
+    return sendWav(req, reply, await review.openAudio(id, audioIndex));
   });
 
   app.get('/api/proposals/:id/events', async (req) => {

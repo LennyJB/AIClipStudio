@@ -3,6 +3,7 @@
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SLOW_SOURCE_MS } from '../source-location';
 import { ClipsPanel } from './ClipsPanel';
 import {
   decision,
@@ -52,6 +53,19 @@ afterEach(() => {
 });
 
 describe('Liste des clips', () => {
+  it('relue après une décision de la revue : un moment accepté apparaît sans recharger la page', async () => {
+    const accepted = s.items;
+    s.items = [];
+    const view = render(<ClipsPanel recordingId={REC} refreshToken={0} />);
+    expect(
+      await screen.findByText('Aucune proposition acceptée : validez-en une dans la revue.'),
+    ).toBeTruthy();
+    s.items = accepted; // acceptation dans la revue
+    view.rerender(<ClipsPanel recordingId={REC} refreshToken={1} />);
+    expect(await screen.findByTestId('clip-p1')).toBeTruthy();
+    expect(screen.queryByText(/Aucune proposition acceptée/)).toBeNull();
+  });
+
   it('projets actifs, projets en lecture seule, dernier rendu ; création explicite d’un projet', async () => {
     render(<ClipsPanel recordingId={REC} />);
     const active = await screen.findByTestId('clip-p1');
@@ -66,6 +80,45 @@ describe('Liste des clips', () => {
         s.calls.some((c) => c.method === 'POST' && c.path === '/api/proposals/p3/clip-project'),
       ).toBe(true),
     );
+  });
+});
+
+describe('Création d’un projet : original lent', () => {
+  it('explique la vérification en cours, puis la lenteur et sa cause probable (Google Drive)', async () => {
+    s.createGate = deferred<void>();
+    render(<ClipsPanel recordingId={REC} cloudProvider="Google Drive" />);
+    const none = await screen.findByTestId('clip-p3');
+    vi.useFakeTimers();
+    fireEvent.click(within(none).getByRole('button', { name: 'Créer le projet de clip' }));
+    expect(within(none).getByRole('button', { name: 'Vérification de l’original…' })).toBeTruthy();
+    const status = screen.getByTestId('clip-create-status');
+    expect(status.textContent).toContain('l’original est relu');
+    expect(status.textContent).not.toContain('Google Drive');
+    act(() => {
+      vi.advanceTimersByTime(SLOW_SOURCE_MS);
+    });
+    expect(screen.getByTestId('clip-create-status').textContent).toContain(
+      'l’original est sur Google Drive',
+    );
+    vi.useRealTimers();
+    await act(async () => s.createGate!.resolve());
+    await waitFor(() => expect(screen.queryByTestId('clip-create-status')).toBeNull());
+  });
+
+  it('original local : lenteur signalée sans accuser un service en ligne', async () => {
+    s.createGate = deferred<void>();
+    render(<ClipsPanel recordingId={REC} />);
+    const none = await screen.findByTestId('clip-p3');
+    vi.useFakeTimers();
+    fireEvent.click(within(none).getByRole('button', { name: 'Créer le projet de clip' }));
+    act(() => {
+      vi.advanceTimersByTime(SLOW_SOURCE_MS);
+    });
+    expect(screen.getByTestId('clip-create-status').textContent).toContain(
+      'disque lent, externe ou réseau',
+    );
+    vi.useRealTimers();
+    await act(async () => s.createGate!.resolve());
   });
 });
 

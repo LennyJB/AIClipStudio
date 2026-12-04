@@ -3,6 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   buildTriageChunks,
   buildWindowPayload,
+  isTransmittable,
+  LEGEND,
+  legendFor,
+  PLAYERS_LEGEND,
   renderTranscript,
   TRIAGE_CHUNK_TOKEN_CEILING,
 } from './payload';
@@ -257,5 +261,48 @@ describe('buildWindowPayload', () => {
       '- F1 : 00:01:41.0, gameplay recadré, zones sensibles masquées (1024×576)',
     );
     expect(p.text).toContain('question transcrite (DSC)');
+  });
+});
+
+describe('voix des joueurs en jeu (piste « Jeu » déclarée)', () => {
+  const segments = [
+    seg('creator', 1_000, 3_000, 'on push ?'),
+    seg('players', 3_500, 5_000, 'SECRETJEU gg wp'),
+    seg('teammates', 6_000, 7_000, 'SECRETDISCORD vas-y'),
+  ];
+
+  it('règle de transmission : accord propre aux joueurs, indépendant de l’accord Discord', () => {
+    expect(isTransmittable('players', { discordTextAllowed: true })).toBe(false);
+    expect(
+      isTransmittable('players', { discordTextAllowed: false, gameVoicesTextAllowed: true }),
+    ).toBe(true);
+    expect(
+      isTransmittable('teammates', { discordTextAllowed: false, gameVoicesTextAllowed: true }),
+    ).toBe(false);
+    expect(isTransmittable('creator', { discordTextAllowed: false })).toBe(true);
+  });
+
+  it('sans accord : instants « JEU contenu non transmis », distincts de ceux de Discord', () => {
+    const r = renderTranscript(segments, all, { discordTextAllowed: true }, pz);
+    expect(r.text).not.toContain('SECRETJEU');
+    expect(r.text).toContain('SECRETDISCORD');
+    expect(r.text).toMatch(/\[00:00:03\.5–00:00:05\.0 JEU contenu non transmis\]/);
+    expect(r.text).not.toMatch(/DSC contenu non transmis/);
+  });
+
+  it('avec son accord : texte transmis avec le code JEU', () => {
+    const r = renderTranscript(
+      segments,
+      all,
+      { discordTextAllowed: false, gameVoicesTextAllowed: true },
+      pz,
+    );
+    expect(r.text).toMatch(/#\d+ JEU\] SECRETJEU gg wp/);
+    expect(r.text).not.toContain('SECRETDISCORD');
+  });
+
+  it('légende JEU seulement quand des joueurs sont présents (requêtes existantes inchangées)', () => {
+    expect(legendFor([seg('creator', 0, 1_000, 'a')])).toBe(LEGEND);
+    expect(legendFor(segments)).toBe(`${LEGEND}\n${PLAYERS_LEGEND}`);
   });
 });

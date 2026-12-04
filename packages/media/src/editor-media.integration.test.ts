@@ -1,6 +1,6 @@
 /**
  * Médias de travail de l'éditeur (étape 7, PR 7d), FFmpeg réel, fixtures lavfi :
- *  - proxy aligné sur le temps source (écart ≤ 1 image), sans son, 540 p, images clés rapprochées ;
+ *  - proxy aligné sur le temps source (écart ≤ 1 image), sans son, jamais agrandi, images clés rapprochées ;
  *  - planche de vignettes produite depuis l'image MASQUÉE : aucune zone sensible visible ;
  *  - original intact ; écriture refusée hors du dossier autorisé.
  */
@@ -19,7 +19,7 @@ import {
   frameAt,
   LAYOUT_ZONES as Z,
 } from '../../../tests/helpers/render-fixtures';
-import { generateProxy, PROXY_PROFILE } from './proxy';
+import { generateProxy } from './proxy';
 import { generateThumbnails, thumbnailLayout } from './thumbnails';
 
 const enabled = ffmpegAvailable();
@@ -90,10 +90,11 @@ describe.skipIf(!enabled)('médias de travail de l’éditeur (FFmpeg réel)', (
     expect(r).toMatchObject({ durationMs: 6000, fps: 30 });
     const info = probe(out);
     expect(info.streams.map((s) => s.codec_type)).toEqual(['video']);
-    expect([info.streams[0]!.width, info.streams[0]!.height]).toEqual([960, PROXY_PROFILE.height]);
+    // Source 320×180 : jamais agrandie (la définition 1080p est un plafond, pas une cible).
+    expect([info.streams[0]!.width, info.streams[0]!.height]).toEqual([320, 180]);
     expect(Math.abs(Number(info.format.duration) * 1000 - 6000)).toBeLessThanOrEqual(34);
     // Image j du proxy = image source (première de la fenêtre) + j, sans saut ni répétition.
-    const frames = decodeEditFrames(out, { w: 960, h: 540, y: 0 });
+    const frames = decodeEditFrames(out, { w: 320, h: 180, y: 0 });
     expect(frames).toHaveLength(180);
     const exact = (8450 * 30) / 1000;
     const f0 = frames[0]!.source!;

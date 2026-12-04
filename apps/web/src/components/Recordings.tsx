@@ -1,11 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api, type Recording } from '../api';
 import { formatDuration } from '../format';
 import { warningLabel } from './media-warnings';
 import { AnalysisPanel } from './AnalysisPanel';
+import { ImportRecordings } from './ImportRecordings';
+import { RemoveRecordingDialog } from './RemoveRecordingDialog';
+import { cloudProvider, cloudWarning } from './source-location';
 import { ContentTypesPanel } from './ContentTypesPanel';
 import { ClipsPanel } from './clips/ClipsPanel';
 import { ReviewPanel } from './ReviewPanel';
+import { TracksPanel } from './TracksPanel';
 import { TranscriptionPanel } from './TranscriptionPanel';
 
 const ROLE_LABELS: Record<string, string> = {
@@ -16,77 +20,10 @@ const ROLE_LABELS: Record<string, string> = {
   unknown: 'inconnu',
 };
 
-/**
- * Confirmation explicite des rôles supposés d'après l'ordre configuré (pistes sans nom) : tant
- * qu'elle n'est pas faite, ces pistes ne sont ni exportées ni sous-titrées (décision du serveur).
- */
-function ConfirmRoles({
-  recording: r,
-  onChange,
-}: {
-  recording: Recording;
-  onChange: (r: Recording) => void;
-}) {
-  const [roles, setRoles] = useState(() => r.audioTracks.map((t) => t.role));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const confirm = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      onChange((await api.confirmTrackRoles(r.id, roles)).recording);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="warning small" data-testid="confirm-roles">
-      <p>
-        Rôles supposés d’après l’ordre des pistes (pistes sans nom) : ces pistes ne sont ni
-        exportées ni sous-titrées tant que vous ne les avez pas confirmés.
-      </p>
-      {r.audioTracks.map((t, i) => (
-        <label key={t.audioIndex}>
-          Piste {t.audioIndex + 1}{' '}
-          <select
-            value={roles[i]}
-            disabled={busy}
-            onChange={(e) => setRoles(roles.map((x, k) => (k === i ? e.target.value : x)))}
-          >
-            {Object.entries(ROLE_LABELS).map(([v, label]) => (
-              <option key={v} value={v}>
-                {label}
-              </option>
-            ))}
-          </select>{' '}
-        </label>
-      ))}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => void confirm()}
-        data-testid="confirm-roles-submit"
-      >
-        Confirmer ces rôles
-      </button>
-      {error && <p className="error">{error}</p>}
-    </div>
-  );
-}
-
 /** Pistes et état du fichier : un fichier incomplet n'est jamais présenté comme valide. */
-export function RecordingHealth({
-  recording: r,
-  onChange,
-}: {
-  recording: Recording;
-  onChange?: (r: Recording) => void;
-}) {
+export function RecordingHealth({ recording: r }: { recording: Recording }) {
   const degraded = r.health?.status === 'degraded';
   const single = r.audioTracks.length === 1;
-  const assumed = r.audioTracks.some((t) => t.roleSource === 'config');
   return (
     <div className="small" data-testid="recording-health">
       <p className={degraded ? 'error' : 'muted'}>
@@ -97,6 +34,11 @@ export function RecordingHealth({
           .map((t) => `${ROLE_LABELS[t.role] ?? t.role}${t.title ? ` (« ${t.title} »)` : ''}`)
           .join(', ')}
       </p>
+      {cloudWarning(r) && (
+        <p className="warn" data-testid="recording-cloud">
+          {cloudWarning(r)}
+        </p>
+      )}
       {single && (
         <p className="muted">
           Piste unique : traitée comme « Tout » (son mixé d’origine, jamais séparé). Son export et
@@ -104,7 +46,6 @@ export function RecordingHealth({
           présentes.
         </p>
       )}
-      {assumed && onChange && <ConfirmRoles key={r.id} recording={r} onChange={onChange} />}
       {(r.warnings ?? []).length > 0 && (
         <ul>
           {(r.warnings ?? []).map((w) => (
@@ -118,64 +59,15 @@ export function RecordingHealth({
   );
 }
 
-/** Import d'un fichier local par son chemin (rediffusion Twitch téléchargée, OBS…). */
-function ImportForm({ onImported }: { onImported: (r: Recording, created: boolean) => void }) {
-  const [path, setPath] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const submit = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await api.importRecording({ path: path.trim() });
-      onImported(r.recording, r.created);
-      setPath('');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <form
-      className="import-form"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void submit();
-      }}
-    >
-      <label>
-        Chemin du fichier (MKV, MP4, MOV, M4V ou TS){' '}
-        <input
-          type="text"
-          value={path}
-          onChange={(e) => setPath(e.target.value)}
-          placeholder="D:\Rediffusions\stream.mp4"
-          data-testid="import-path"
-          disabled={busy}
-        />
-      </label>{' '}
-      <button type="submit" disabled={busy || !path.trim()} data-testid="import-submit">
-        {busy ? 'Contrôle du fichier…' : 'Importer'}
-      </button>
-      <p className="small muted">
-        Le fichier est seulement lu, jamais modifié ni copié. Aucune connexion à Twitch.
-      </p>
-      {error && (
-        <p className="error" role="alert" data-testid="import-error">
-          {error}
-        </p>
-      )}
-    </form>
-  );
-}
-
 /** Enregistrements importés et leur transcription. */
 export function Recordings() {
   const [recordings, setRecordings] = useState<Recording[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // Compteur de décisions de la revue : fait relire la liste des clips (propositions acceptées).
+  const [decisions, setDecisions] = useState(0);
+  const onDecisionChanged = useCallback(() => setDecisions((n) => n + 1), []);
 
   useEffect(() => {
     api
@@ -193,12 +85,19 @@ export function Recordings() {
   };
 
   const current = recordings?.find((r) => r.id === selected) ?? null;
+  const [removing, setRemoving] = useState<Recording | null>(null);
+  const onRemoved = (r: Recording) => {
+    setRecordings((list) => (list ?? []).filter((x) => x.id !== r.id));
+    if (selected === r.id) setSelected(null);
+    setRemoving(null);
+    setNotice(`Retiré : ${r.fileName} (la vidéo originale et les exports sont conservés)`);
+  };
 
   return (
     <>
       <section className="card" aria-label="Enregistrements">
         <h2>Enregistrements</h2>
-        <ImportForm onImported={onImported} />
+        <ImportRecordings onImported={onImported} />
         {notice && (
           <p className="small" role="status" data-testid="import-notice">
             {notice}
@@ -207,8 +106,7 @@ export function Recordings() {
         {error && <p className="error">{error}</p>}
         {recordings?.length === 0 && (
           <p className="muted">
-            Aucun enregistrement. Importez-en un ci-dessus, ou avec{' '}
-            <code>npm run import -- "chemin\vers\stream.mkv" --no-extract</code>.
+            Aucun enregistrement. Cliquez sur « Importer » et choisissez vos vidéos.
           </p>
         )}
         {recordings && recordings.length > 0 && (
@@ -231,25 +129,56 @@ export function Recordings() {
                     {' '}
                     · partiellement exploitable
                   </span>
-                )}
+                )}{' '}
+                <button
+                  type="button"
+                  className="link small"
+                  onClick={() => setRemoving(r)}
+                  aria-label={`Retirer ${r.fileName}`}
+                >
+                  Retirer…
+                </button>
               </li>
             ))}
           </ul>
         )}
-        {current && (
-          <RecordingHealth
-            recording={current}
-            onChange={(u) =>
-              setRecordings((list) => (list ?? []).map((x) => (x.id === u.id ? u : x)))
-            }
+        {removing && (
+          <RemoveRecordingDialog
+            key={removing.id}
+            recording={removing}
+            onRemoved={onRemoved}
+            onClose={() => setRemoving(null)}
           />
         )}
+        {current && <RecordingHealth recording={current} />}
       </section>
+      {current && (
+        <TracksPanel
+          key={`tracks-${current.id}`}
+          recording={current}
+          onRecordingChange={(u) =>
+            setRecordings((list) => (list ?? []).map((x) => (x.id === u.id ? u : x)))
+          }
+        />
+      )}
       {current && <TranscriptionPanel key={current.id} recording={current} />}
       {current && <ContentTypesPanel key={`content-${current.id}`} recording={current} />}
       {current && <AnalysisPanel key={`analysis-${current.id}`} recording={current} />}
-      {current && <ReviewPanel key={`review-${current.id}`} recordingId={current.id} />}
-      {current && <ClipsPanel key={`clips-${current.id}`} recordingId={current.id} />}
+      {current && (
+        <ReviewPanel
+          key={`review-${current.id}`}
+          recordingId={current.id}
+          onDecisionChanged={onDecisionChanged}
+        />
+      )}
+      {current && (
+        <ClipsPanel
+          key={`clips-${current.id}`}
+          recordingId={current.id}
+          refreshToken={decisions}
+          cloudProvider={cloudProvider(current)}
+        />
+      )}
     </>
   );
 }

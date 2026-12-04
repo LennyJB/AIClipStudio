@@ -12,6 +12,7 @@ import {
   type ReviewDetail,
 } from '../api';
 import { formatSourceMs, ROLE_LABELS } from '../format';
+import { encodeWavPcm16Mono, mixMono, parseWavPcm16Mono } from '../audio/listen-mix';
 import { RejectDialog } from './RejectDialog';
 
 interface Props {
@@ -366,7 +367,22 @@ export function ProposalDetail({
   );
 }
 
-/** Écoute de la piste « tout » sur la fenêtre de la proposition (rien n'est envoyé à Claude). */
+const TRACK_ROLE_LABELS: Record<string, string> = {
+  mix: 'Tout',
+  mic: 'Micro',
+  discord: 'Discord',
+  game: 'Jeu',
+  unknown: 'Inconnu',
+};
+
+/**
+ * Écoute du passage, sur la fenêtre de la proposition. Par défaut : la piste « Tout » ; sans elle,
+ * un MIX D'ÉCOUTE de toutes les pistes (calculé dans le navigateur, jamais enregistré ni exporté) ;
+ * ou une seule piste au choix. Écoute locale : rien n'est envoyé à Claude.
+ */
+type Choice = number | 'all';
+type ReadyPrep = AudioPreparation & { status: 'ready' };
+
 function AudioPlayer({
   proposalId,
   pollMs,
@@ -378,43 +394,114 @@ function AudioPlayer({
 }) {
   const [state, setState] = useState<
     | { kind: 'idle' }
-    | { kind: 'preparing' }
-    | { kind: 'ready'; prep: AudioPreparation & { status: 'ready' } }
+    | { kind: 'preparing'; what: string }
+    | { kind: 'ready'; src: string; windowStartMs: number; label: string }
     | { kind: 'error'; message: string }
   >({ kind: 'idle' });
   const audio = useRef<HTMLAudioElement | null>(null);
+  const [tracks, setTracks] = useState<AudioPreparation['tracks']>([]);
+  const [choice, setChoice] = useState<Choice | undefined>(undefined);
 
-  const prepare = async () => {
-    setState({ kind: 'preparing' });
-    try {
-      for (;;) {
-        const prep = await reviewApi.prepareAudio(proposalId);
-        if (prep.status === 'ready') return setState({ kind: 'ready', prep });
-        if (prep.job) {
-          const { job } = await api.job(prep.job.id);
-          if (job.status === 'failed' || job.status === 'cancelled')
-            throw new Error(job.error?.message ?? 'Extraction impossible');
-        }
-        await new Promise((r) => setTimeout(r, pollMs));
+  // Le mix est un fichier temporaire du navigateur : libéré dès qu'il n'est plus affiché.
+  const src = state.kind === 'ready' ? state.src : null;
+  useEffect(
+    () => () => {
+      if (src?.startsWith('blob:')) URL.revokeObjectURL(src);
+    },
+    [src],
+  );
+
+  /** Extrait d'une piste, attendu jusqu'à ce qu'il soit prêt. */
+  const prepareOne = async (audioIndex?: number): Promise<ReadyPrep> => {
+    for (;;) {
+      const prep = await reviewApi.prepareAudio(proposalId, audioIndex);
+      if (prep.status === 'ready') return prep;
+      if (prep.job) {
+        const { job } = await api.job(prep.job.id);
+        if (job.status === 'failed' || job.status === 'cancelled')
+          throw new Error(job.error?.message ?? 'Extraction impossible');
       }
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
+  };
+
+  const listen = async (wanted?: Choice) => {
+    setState({ kind: 'preparing', what: 'Préparation de l’extrait…' });
+    try {
+      const first = await prepareOne(wanted === 'all' ? undefined : wanted);
+      setTracks(first.tracks);
+      const noMixTrack = !first.tracks.some((t) => t.role === 'mix');
+      const all =
+        wanted === 'all' || (wanted === undefined && noMixTrack && first.tracks.length > 1);
+      if (!all) {
+        setChoice(first.audioIndex);
+        setState({
+          kind: 'ready',
+          src: reviewApi.audioUrl(proposalId, first.derivativeId, first.audioIndex),
+          windowStartMs: first.windowStartMs,
+          label: `piste ${first.audioIndex + 1}`,
+        });
+        return;
+      }
+      setChoice('all');
+      setState({ kind: 'preparing', what: 'Préparation du mix de toutes les pistes…' });
+      const others = await Promise.all(
+        first.tracks
+          .filter((t) => t.audioIndex !== first.audioIndex)
+          .map((t) => prepareOne(t.audioIndex)),
+      );
+      const parts = await Promise.all(
+        [first, ...others].map(async (p) => {
+          const res = await fetch(reviewApi.audioUrl(proposalId, p.derivativeId, p.audioIndex));
+          if (!res.ok) throw new Error(`Extrait de la piste ${p.audioIndex + 1} illisible`);
+          return parseWavPcm16Mono(await res.arrayBuffer());
+        }),
+      );
+      const wav = encodeWavPcm16Mono(mixMono(parts));
+      setState({
+        kind: 'ready',
+        src: URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })),
+        windowStartMs: first.windowStartMs,
+        label: 'toutes les pistes',
+      });
     } catch (e) {
       setState({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
     }
   };
 
+  const offerAll = tracks.length > 1 && !tracks.some((t) => t.role === 'mix');
   const markers = segments.filter((s) => s.marker);
   return (
     <section aria-label="Écoute du passage">
       {state.kind === 'idle' && (
-        <button type="button" onClick={() => void prepare()}>
+        <button type="button" onClick={() => void listen()}>
           Écouter le passage
         </button>
       )}
-      {state.kind === 'preparing' && <p role="status">Préparation de l’extrait…</p>}
+      {tracks.length > 1 && state.kind !== 'idle' && (
+        <label className="small">
+          Piste écoutée{' '}
+          <select
+            value={choice === undefined ? '' : String(choice)}
+            disabled={state.kind === 'preparing'}
+            onChange={(e) => void listen(e.target.value === 'all' ? 'all' : Number(e.target.value))}
+            aria-label="Piste écoutée"
+          >
+            {offerAll && <option value="all">Toutes les pistes (mix d’écoute)</option>}
+            {tracks.map((t) => (
+              <option key={t.audioIndex} value={t.audioIndex}>
+                {TRACK_ROLE_LABELS[t.role] ?? t.role} (piste {t.audioIndex + 1}
+                {t.title ? ` « ${t.title} »` : ''})
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {state.kind === 'preparing' && <p role="status">{state.what}</p>}
       {state.kind === 'error' && (
         <p className="error">
           {state.message}{' '}
-          <button type="button" onClick={() => void prepare()}>
+          <button type="button" onClick={() => void listen(choice)}>
             Réessayer
           </button>
         </p>
@@ -425,9 +512,15 @@ function AudioPlayer({
             ref={audio}
             controls
             preload="metadata"
-            src={reviewApi.audioUrl(proposalId, state.prep.derivativeId)}
-            aria-label="Extrait audio (piste « tout »)"
+            src={state.src}
+            aria-label={`Extrait audio (${state.label})`}
           />
+          {choice === 'all' && (
+            <p className="small muted">
+              Mix d’écoute calculé sur cet ordinateur : il n’est ni enregistré, ni exporté, ni
+              envoyé.
+            </p>
+          )}
           <div>
             {markers.map((s) => (
               <button
@@ -438,7 +531,7 @@ function AudioPlayer({
                   if (audio.current)
                     audio.current.currentTime = Math.max(
                       0,
-                      (s.srcStartMs - state.prep.windowStartMs) / 1000,
+                      (s.srcStartMs - state.windowStartMs) / 1000,
                     );
                 }}
               >

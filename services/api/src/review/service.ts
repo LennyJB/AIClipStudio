@@ -297,15 +297,28 @@ export class ReviewService {
       .listRuns(recordingId)
       .filter((r) => r.mode === 'claude' && FINAL_STATUSES.has(r.status))
       .map((r) => ({ id: r.id, status: r.status, createdAt: r.createdAt }));
-    if (!run) return { run: null, runs, items: [], counts: emptyCounts(), summary: null };
+    if (!run)
+      return {
+        run: null,
+        runs,
+        items: [],
+        counts: emptyCounts(),
+        countsByTier: { clip: emptyCounts(), secondary: emptyCounts() },
+        summary: null,
+      };
 
     const all = this.proposals
       .listProposals(run.id, { includeMerged: q.includeMerged })
       .map((p) => this.item(p));
+    // Compteurs de toute l'analyse ET par onglet (clips proposés / moments secondaires) :
+    // un total seul laisserait croire qu'un onglet vide contient des propositions.
     const counts = emptyCounts();
+    const countsByTier = { clip: emptyCounts(), secondary: emptyCounts() };
     for (const i of all) {
       counts.all += 1;
       counts[i.state] += 1;
+      countsByTier[i.proposal.tier].all += 1;
+      countsByTier[i.proposal.tier][i.state] += 1;
     }
     const items = all.filter(
       (i) =>
@@ -321,6 +334,7 @@ export class ReviewService {
       runs,
       items,
       counts,
+      countsByTier,
       summary,
     };
   }
@@ -681,33 +695,51 @@ export class ReviewService {
     return { startMs, endMs };
   }
 
-  /** Prépare l'extrait d'écoute (piste « tout ») : prêt, ou traitement en cours. Rien n'est envoyé. */
-  prepareAudio(proposalId: string) {
+  /**
+   * Piste écoutée : celle demandée (si elle existe), sinon « Tout », sinon le micro, sinon la
+   * première. Un enregistrement sans piste « Tout » (pistes séparées) reste ainsi écoutable.
+   */
+  private audioTrack(recordingId: string, requested?: number) {
+    const tracks = this.recording(recordingId).audioTracks;
+    if (requested !== undefined) {
+      if (!tracks.some((t) => t.audioIndex === requested)) {
+        throw new AppError('NOT_FOUND', `Piste ${requested + 1} absente de cet enregistrement`);
+      }
+      return { audioIndex: requested, tracks };
+    }
+    const pick =
+      tracks.find((t) => t.role === 'mix') ?? tracks.find((t) => t.role === 'mic') ?? tracks[0];
+    if (!pick) throw new AppError('AUDIO_TRACK_MISSING', 'Aucune piste audio à écouter');
+    return { audioIndex: pick.audioIndex, tracks };
+  }
+
+  /**
+   * Prépare l'extrait d'écoute d'une piste (par défaut « Tout », sinon le micro) : prêt, ou
+   * traitement en cours. Écoute LOCALE : rien n'est envoyé.
+   */
+  prepareAudio(proposalId: string, requested?: number) {
     const p = this.proposal(proposalId);
     const window = this.audioWindow(p);
-    const res = this.derivatives.requestPreviewAudio(p.recordingId, window);
+    const { audioIndex, tracks } = this.audioTrack(p.recordingId, requested);
+    const res = this.derivatives.requestPreviewAudio(p.recordingId, window, audioIndex);
     const d = res.audio[0];
-    if (res.status === 'ready' && d) {
-      return {
-        status: 'ready' as const,
-        derivativeId: d.id,
-        durationMs: d.durationMs,
-        windowStartMs: window.startMs,
-        windowEndMs: window.endMs,
-      };
-    }
-    return {
-      status: 'pending' as const,
-      job: res.jobs[0] ?? null,
+    const common = {
+      audioIndex,
+      tracks: tracks.map((t) => ({ audioIndex: t.audioIndex, role: t.role, title: t.title })),
       windowStartMs: window.startMs,
       windowEndMs: window.endMs,
     };
+    if (res.status === 'ready' && d) {
+      return { status: 'ready' as const, derivativeId: d.id, durationMs: d.durationMs, ...common };
+    }
+    return { status: 'pending' as const, job: res.jobs[0] ?? null, ...common };
   }
 
   /** Ouvre l'extrait prêt pour la lecture (chemin lu en base, vérifié, jamais fourni par le client). */
-  async openAudio(proposalId: string): Promise<OpenedFile> {
+  async openAudio(proposalId: string, requested?: number): Promise<OpenedFile> {
     const p = this.proposal(proposalId);
-    const d = this.derivatives.findPreviewAudio(p.recordingId, this.audioWindow(p));
+    const { audioIndex } = this.audioTrack(p.recordingId, requested);
+    const d = this.derivatives.findPreviewAudio(p.recordingId, this.audioWindow(p), audioIndex);
     if (!d) throw new AppError('NOT_READY', 'Extrait d’écoute pas encore prêt : préparez-le');
     return openServableFile(
       this.derivatives.abs(d.relPath),

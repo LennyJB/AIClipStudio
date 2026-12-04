@@ -181,6 +181,8 @@ export interface FakeState {
   patchPlan: ('ok' | 'network' | 'conflict')[];
   /** PATCH bloqués jusqu'à résolution (test de la mise en série). */
   patchGate: Deferred<void> | null;
+  /** Création de projet retenue tant que la promesse n'est pas résolue (original lent). */
+  createGate: Deferred<void> | null;
   /** Réponses des images fixes, dans l'ordre des demandes. */
   frameReplies: Deferred<Response>[];
   decisionChanged: Set<string>;
@@ -272,6 +274,7 @@ export function fakeState(): FakeState {
     calls: [],
     patchPlan: [],
     patchGate: null,
+    createGate: null,
     frameReplies: [],
     decisionChanged: new Set(['rf']),
     frameIgnoreAbort: false,
@@ -370,7 +373,10 @@ export function installFakeApi(s: FakeState) {
       return json(s.exportAudio);
     }
     const create = /^\/api\/proposals\/([^/]+)\/clip-project$/.exec(path);
-    if (create) return json({ ...projectView(), created: true }, 201);
+    if (create) {
+      if (s.createGate) await s.createGate.promise;
+      return json({ ...projectView(), created: true }, 201);
+    }
     if (/^\/api\/proposals\/[^/]+$/.exec(path))
       return json({ proposal: { editingHint: { ideas: ['Couper le silence avant la chute'] } } });
     const prj = /^\/api\/clip-projects\/([^/]+)(\/[a-z/]+)?$/.exec(path);

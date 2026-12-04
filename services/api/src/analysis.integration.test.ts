@@ -74,7 +74,7 @@ async function setup(env: NodeJS.ProcessEnv = {}) {
 }
 
 const call = async <T>(
-  method: 'GET' | 'POST' | 'PUT',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH',
   url: string,
   payload?: Record<string, unknown>,
 ) => {
@@ -248,6 +248,85 @@ describe.skipIf(!enabled)('Analyse éditoriale — préparation locale (4a)', ()
       expect(raw).toContain('transcription_non_fiable');
     }
     expect((await fingerprintFile(video)).hash).toBe(fpBefore);
+  });
+
+  it('voix des joueurs en jeu : piste « Jeu » déclarée, texte transmis seulement avec son propre accord', async () => {
+    await setup();
+    const rec = (
+      await call<{ recording: RecordingDto }>('POST', '/api/recordings', { path: video })
+    ).body.recording;
+    // Piste 2 = son du jeu avec le chat vocal des joueurs ; déclarée par le créateur.
+    expect(
+      (await call('PATCH', `/api/recordings/${rec.id}/tracks`, { roles: ['mic', 'game'] })).status,
+    ).toBe(200);
+    // Un micro ne peut pas « contenir des voix de joueurs » : seule la piste Jeu.
+    const wrong = await app.inject({
+      method: 'PATCH',
+      url: `/api/recordings/${rec.id}/tracks/0/voices`,
+      payload: { transcribeVoices: true },
+    });
+    expect(wrong.statusCode).toBe(400);
+    const ok = await app.inject({
+      method: 'PATCH',
+      url: `/api/recordings/${rec.id}/tracks/1/voices`,
+      payload: { transcribeVoices: true },
+    });
+    expect(ok.statusCode).toBe(200);
+    await call('POST', `/api/recordings/${rec.id}/transcriptions`, {});
+    await services.runner.idle();
+    // La piste Jeu est transcrite, comme une voix séparée.
+    const runs = db.prepare('SELECT audio_index FROM transcriptions ORDER BY audio_index').all();
+    expect(runs).toEqual([{ audio_index: 0 }, { audio_index: 1 }]);
+
+    // Sans accord : seuls les instants de parole des joueurs sont indiqués, jamais leur texte.
+    const a = await analyze(rec.id);
+    let manifest = (
+      await call<{ manifest: Record<string, unknown> }>('GET', `/api/analyses/${a.run.id}/manifest`)
+    ).body.manifest;
+    expect(manifest['tracks']).toEqual([
+      expect.objectContaining({ audioIndex: 0, role: 'mic', textTransmitted: true }),
+      expect.objectContaining({
+        audioIndex: 1,
+        role: 'game',
+        textTransmitted: false,
+        reason: expect.stringContaining('joueurs en jeu'),
+      }),
+    ]);
+    let text = (await payload(a.run.id, 1)).text;
+    expect(text).not.toMatch(/SECRETDISCORD|SECRETBIS/);
+    expect(text).toMatch(/JEU contenu non transmis/);
+
+    // L'accord Discord ne vaut PAS accord des joueurs en jeu.
+    await call('PUT', `/api/recordings/${rec.id}/analysis-settings`, {
+      discordTextAllowed: true,
+      discordConsentNote: 'Théo, oral, 04/12',
+    });
+    const b = await analyze(rec.id, { force: true });
+    text = (await payload(b.run.id, 1)).text;
+    expect(text).not.toMatch(/SECRETDISCORD/);
+
+    // Accord des joueurs en jeu (note obligatoire) : texte transmis, code JEU.
+    const refused = await call('PUT', `/api/recordings/${rec.id}/analysis-settings`, {
+      gameVoicesTextAllowed: true,
+    });
+    expect(refused.status).toBe(400);
+    await call('PUT', `/api/recordings/${rec.id}/analysis-settings`, {
+      gameVoicesTextAllowed: true,
+      gameVoicesConsentNote: 'joueurs de la partie, accord en jeu',
+    });
+    const c = await analyze(rec.id, { force: true });
+    manifest = (
+      await call<{ manifest: Record<string, unknown> }>('GET', `/api/analyses/${c.run.id}/manifest`)
+    ).body.manifest;
+    expect((manifest['tracks'] as { textTransmitted: boolean }[])[1]!.textTransmitted).toBe(true);
+    text = (await payload(c.run.id, 1)).text;
+    expect(text).toMatch(/#\d+ JEU[^\]]*\] SECRETDISCORD/);
+
+    // Rôle changé : la déclaration de voix disparaît avec le rôle « Jeu ».
+    await call('PATCH', `/api/recordings/${rec.id}/tracks`, { roles: ['mic', 'discord'] });
+    expect(
+      db.prepare('SELECT transcribe_voices FROM audio_tracks WHERE audio_index = 1').get(),
+    ).toEqual({ transcribe_voices: 0 });
   });
 
   it('réutilise une préparation identique ; force en crée une nouvelle', async () => {

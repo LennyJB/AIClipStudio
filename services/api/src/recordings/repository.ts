@@ -7,6 +7,7 @@ import type {
   TrackRoleSource,
 } from '@acs/shared';
 import { mediaHealth, type MediaInfo, type MediaScanSummary, type MediaWarning } from '@acs/media';
+import { AppError } from '@acs/shared';
 import type { Db } from '../db';
 
 /* ---------------------------- Types exposés ---------------------------- */
@@ -21,6 +22,8 @@ export interface AudioTrackDto {
   channels: number | null;
   sampleRate: number | null;
   startOffsetSec: number;
+  /** Piste « Jeu » déclarée par le créateur comme contenant des voix de joueurs à transcrire. */
+  transcribeVoices: boolean;
 }
 
 export interface RecordingDto {
@@ -43,6 +46,8 @@ export interface RecordingDto {
   scan: MediaScanSummary | null;
   createdAt: string;
   audioTracks: AudioTrackDto[];
+  /** Date du retrait (migration 14) : l'enregistrement est masqué ; null s'il est actif. */
+  removedAt: string | null;
 }
 
 export interface JobFile {
@@ -72,6 +77,7 @@ export interface JobDto {
 
 interface RecordingRow {
   id: string;
+  removed_at: string | null;
   source_path: string;
   file_name: string;
   size_bytes: number;
@@ -95,6 +101,7 @@ interface TrackRow {
   channels: number | null;
   sample_rate: number | null;
   start_offset_sec: number;
+  transcribe_voices: number;
 }
 
 interface JobRow {
@@ -128,6 +135,7 @@ function toTrack(r: TrackRow): AudioTrackDto {
     channels: r.channels,
     sampleRate: r.sample_rate,
     startOffsetSec: r.start_offset_sec,
+    transcribeVoices: r.transcribe_voices === 1,
   };
 }
 
@@ -213,6 +221,47 @@ export class RecordingRepository {
     })();
   }
 
+  /**
+   * Déclare (ou retire) des voix de joueurs à transcrire sur une piste « Jeu ». Refusé pour un
+   * autre rôle : seule la piste du jeu peut porter ces voix.
+   */
+  setTranscribeVoices(id: string, audioIndex: number, value: boolean): void {
+    const changes = this.db
+      .prepare(
+        `UPDATE audio_tracks SET transcribe_voices = ? WHERE recording_id = ? AND audio_index = ?
+           AND role = 'game'`,
+      )
+      .run(value ? 1 : 0, id, audioIndex).changes;
+    if (changes !== 1) {
+      throw new AppError(
+        'VALIDATION_FAILED',
+        'Seule une piste au rôle « Jeu » peut contenir des voix de joueurs à transcrire',
+      );
+    }
+    this.db.prepare(`UPDATE recordings SET updated_at = ${NOW} WHERE id = ?`).run(id);
+  }
+
+  /**
+   * Rétablit un enregistrement retiré, réimporté par le créateur (même empreinte), à son
+   * emplacement ACTUEL : il repart de zéro (ses données avaient été effacées au retrait).
+   */
+  restore(id: string, source: { path: string; fileName: string; mtimeMs: number }): void {
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `UPDATE recordings SET removed_at = NULL, source_path = ?, file_name = ?, mtime_ms = ?,
+             updated_at = ${NOW} WHERE id = ? AND removed_at IS NOT NULL`,
+        )
+        .run(source.path, source.fileName, source.mtimeMs, id);
+      this.db
+        .prepare(
+          `INSERT INTO recording_removals (recording_id, action, file_name, summary_json)
+           VALUES (?, 'restored', ?, '{}')`,
+        )
+        .run(id, source.fileName);
+    })();
+  }
+
   findIdByFingerprint(fingerprint: string): string | null {
     const row = this.db
       .prepare('SELECT id FROM recordings WHERE fingerprint = ?')
@@ -256,11 +305,15 @@ export class RecordingRepository {
       scan: media.scan ?? null,
       createdAt: row.created_at,
       audioTracks,
+      removedAt: row.removed_at ?? null,
     };
   }
 
+  /** Enregistrements ACTIFS (les enregistrements retirés sont masqués). */
   list(): RecordingDto[] {
-    const ids = this.db.prepare('SELECT id FROM recordings ORDER BY created_at DESC').all() as {
+    const ids = this.db
+      .prepare('SELECT id FROM recordings WHERE removed_at IS NULL ORDER BY created_at DESC')
+      .all() as {
       id: string;
     }[];
     return ids.map((r) => this.get(r.id)).filter((r): r is RecordingDto => r !== null);
@@ -272,10 +325,13 @@ export class RecordingRepository {
    */
   updateRoles(id: string, roles: readonly TrackRole[]): void {
     const stmt = this.db.prepare(
-      `UPDATE audio_tracks SET role = ?, role_source = 'override' WHERE recording_id = ? AND audio_index = ?`,
+      // Une piste qui n'est plus « Jeu » perd sa déclaration de voix de joueurs.
+      `UPDATE audio_tracks SET role = @role, role_source = 'override',
+         transcribe_voices = CASE WHEN @role = 'game' THEN transcribe_voices ELSE 0 END
+       WHERE recording_id = @id AND audio_index = @index`,
     );
     this.db.transaction(() => {
-      roles.forEach((role, i) => stmt.run(role, id, i));
+      roles.forEach((role, i) => stmt.run({ role, id, index: i }));
       this.db.prepare(`UPDATE recordings SET updated_at = ${NOW} WHERE id = ?`).run(id);
     })();
   }
