@@ -8,6 +8,7 @@ import { registerAnalysisRoutes } from './routes/analysis';
 import { registerAssetRoutes } from './routes/assets';
 import { registerClipRoutes } from './routes/clips';
 import { registerContentTypeRoutes } from './routes/content-types';
+import { registerStyleRoutes } from './routes/style';
 import { registerRawExportRoutes } from './routes/raw-export';
 import { registerEditorMediaRoutes } from './routes/editor-media';
 import { registerReviewRoutes } from './routes/review';
@@ -135,6 +136,7 @@ export function buildApp({ config, db, model }: AppDeps): {
   registerEditorMediaRoutes(app, services);
   registerAssetRoutes(app, services);
   registerContentTypeRoutes(app, services);
+  registerStyleRoutes(app, services);
   registerRawExportRoutes(app, services);
   app.addHook('onClose', async () => {
     await services.runner.stop();
