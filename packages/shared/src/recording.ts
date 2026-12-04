@@ -30,7 +30,7 @@ export type JobType =
   | 'video_proxy'
   | 'thumbnail_sprite'
   | 'detect_content_types'
-  | 'analyze_style_reference';
+  | 'analyze_style_reference'
   | 'export_raw_clip';
 
 /**
