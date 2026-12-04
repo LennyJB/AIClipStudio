@@ -240,18 +240,22 @@ test('tête de lecture : la poignée se fait glisser, un clic dans une zone vide
   // Clic dans une zone VIDE de la piste des effets (premier point libre avant la tête de
   // lecture, trouvé dans la page) : la lecture s'y place.
   const row = page.getByLabel('Piste des effets', { exact: true });
+  // La piste peut être sous le bas de la fenêtre : la rendre visible avant de mesurer.
+  await row.scrollIntoViewIfNeeded();
   const box = (await row.boundingBox())!;
   const headX = (await page.getByTestId('tl-playhead-handle').boundingBox())!.x;
   const y = box.y + box.height / 2;
   const freeX = await row.evaluate(
     (el, { from, to, y }) => {
       for (let x = from; x < to; x += 4) if (document.elementFromPoint(x, y) === el) return x;
-      return null;
+      // Diagnostic : ce qui recouvre la piste au premier point.
+      const hit = document.elementFromPoint(from, y);
+      return hit ? `recouvert par ${hit.tagName}.${hit.className}` : 'hors de la fenêtre';
     },
     { from: box.x + 2, to: headX - 20, y },
   );
-  expect(freeX, 'zone vide avant la tête de lecture').not.toBeNull();
-  await page.mouse.click(freeX!, y);
+  expect(typeof freeX, `zone vide avant la tête de lecture : ${freeX}`).toBe('number');
+  await page.mouse.click(freeX as number, y);
   await expect.poll(at).toBeLessThan(dragged);
   // Déplacer la lecture ne modifie pas le projet.
   expect(await version(page)).toBe(v);
