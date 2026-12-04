@@ -22,7 +22,8 @@ import {
   type Layer,
   type Mask,
 } from '@acs/timeline';
-import type { EditorDocument, EditorTexts } from '../api';
+import type { EditorDocument, EditorTexts, ThumbnailLayout } from '../api';
+import { CropPicker } from './CropPicker';
 import { LibraryPanel } from '../../library/LibraryPanel';
 import { libraryApi as defaultLibraryApi, type LibraryApi } from '../../library/api';
 import type { LibraryState } from '../../library/useLibrary';
@@ -57,6 +58,34 @@ interface Props {
   /** Bibliothèque de médias (état des fichiers vu par le serveur). */
   library?: Pick<LibraryState, 'assets'> | undefined;
   libraryApi?: LibraryApi | undefined;
+  /** Vignettes de l'image source (masquées) : fond du choix de recadrage à la souris. */
+  thumbs?: { sprite: string; layout: ThumbnailLayout } | null | undefined;
+}
+
+/** Nombre maximal de calques d'une disposition libre (schéma du projet). */
+export const MAX_LAYERS = 4;
+
+/** Copie d'un calque, légèrement décalée dans le 9:16 pour rester visible. */
+export function duplicateLayer(l: Layer, id: string, z: number): Layer {
+  const dx = Math.min(0.05, 1 - (l.frame.x + l.frame.w));
+  const dy = Math.min(0.05, 1 - (l.frame.y + l.frame.h));
+  return {
+    ...structuredClone(l),
+    id,
+    z,
+    frame: { ...l.frame, x: l.frame.x + Math.max(0, dx), y: l.frame.y + Math.max(0, dy) },
+  };
+}
+
+/** Nouveau calque « cam » : coin bas-droit de l'image source, en haut du 9:16 (à ajuster). */
+export function newCamLayer(id: string, z: number): Layer {
+  return {
+    id,
+    role: 'facecam',
+    crop: { x: 0.7, y: 0.65, w: 0.3, h: 0.35 },
+    frame: { x: 0, y: 0, w: 1, h: 0.35 },
+    z,
+  };
 }
 
 const ROLE_LABELS: Record<string, string> = { mic: 'Micro', discord: 'Discord', mix: 'Tout' };
@@ -945,6 +974,8 @@ function LayerPanel(p: Props & { id: string }) {
   const target = editLayersTarget(p.doc, p.playheadMs);
   const layer = target?.layers.find((l) => l.id === p.id);
   if (!target || !layer) return null;
+  const pos = editToSource(segmentsV2(p.doc.segments), p.playheadMs as EditMs);
+  const srcMs = pos && pos.kind === 'source' ? pos.srcMs : null;
   const set = (patch: Partial<Layer>, summary: string) =>
     p.onGesture(
       setLayers(
@@ -960,6 +991,63 @@ function LayerPanel(p: Props & { id: string }) {
         Calque {layer.role === 'facecam' ? 'facecam' : 'jeu'}{' '}
         {target.segmentId ? '(segment)' : '(projet)'}
       </h3>
+      <CropPicker
+        crop={layer.crop}
+        disabled={!p.editable}
+        thumb={p.thumbs && srcMs !== null ? { ...p.thumbs, srcMs } : null}
+        onCommit={(r) => set({ crop: r }, 'recadrage d’un calque (tracé)')}
+      />
+      <div className="toolbar">
+        <button
+          type="button"
+          disabled={!p.editable || target.layers.length >= MAX_LAYERS}
+          data-testid="calque-dupliquer"
+          onClick={() => {
+            const id = shortId('calque', p.uuid);
+            const z = Math.min(20, Math.max(0, ...target.layers.map((l) => l.z)) + 1);
+            p.onGesture(
+              setLayers(
+                p.doc,
+                [...target.layers, duplicateLayer(layer, id, z)],
+                target.segmentId,
+                'calque dupliqué',
+              ),
+            );
+            p.onSelect({ kind: 'layer', id });
+          }}
+        >
+          Dupliquer ce calque
+        </button>
+        <button
+          type="button"
+          disabled={!p.editable || target.layers.length <= 1}
+          data-testid="calque-supprimer"
+          onClick={() => {
+            p.onGesture(
+              setLayers(
+                p.doc,
+                target.layers.filter((l) => l.id !== layer.id),
+                target.segmentId,
+                'calque supprimé',
+              ),
+            );
+            p.onSelect(null);
+          }}
+        >
+          Supprimer ce calque
+        </button>
+        <label className="small">
+          Rôle{' '}
+          <select
+            value={layer.role}
+            disabled={!p.editable}
+            onChange={(e) => set({ role: e.target.value as Layer['role'] }, 'rôle d’un calque')}
+          >
+            <option value="gameplay">jeu</option>
+            <option value="facecam">cam</option>
+          </select>
+        </label>
+      </div>
       <fieldset className="insp-rect">
         <legend>Recadrage (image source)</legend>
         {(['x', 'y', 'w', 'h'] as const).map((k) => (
@@ -1173,15 +1261,40 @@ function ProjectPanel(p: Props) {
         </select>
       </label>
       {d.layout.preset === 'custom' && (
-        <ul className="small">
-          {d.layout.layers.map((l) => (
-            <li key={l.id}>
-              <button type="button" onClick={() => p.onSelect({ kind: 'layer', id: l.id })}>
-                Calque {l.role === 'facecam' ? 'facecam' : 'jeu'}
-              </button>
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="small" data-testid="calques-liste">
+            {d.layout.layers.map((l) => (
+              <li key={l.id}>
+                <button type="button" onClick={() => p.onSelect({ kind: 'layer', id: l.id })}>
+                  Calque {l.role === 'facecam' ? 'cam' : 'jeu'}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            disabled={!p.editable || d.layout.layers.length >= MAX_LAYERS}
+            data-testid="calque-ajouter-cam"
+            onClick={() => {
+              const id = shortId('calque', p.uuid);
+              const z = Math.max(0, ...d.layout.layers.map((l) => l.z)) + 1;
+              p.onGesture(
+                setLayers(
+                  d,
+                  [...d.layout.layers, newCamLayer(id, Math.min(20, z))],
+                  null,
+                  'calque cam ajouté',
+                ),
+              );
+              p.onSelect({ kind: 'layer', id });
+            }}
+          >
+            Ajouter un calque cam
+          </button>
+          {d.layout.layers.length >= MAX_LAYERS && (
+            <p className="small muted">{MAX_LAYERS} calques au plus.</p>
+          )}
+        </>
       )}
       <label className="insp-field">
         Fond{' '}

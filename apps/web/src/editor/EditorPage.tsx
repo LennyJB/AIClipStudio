@@ -65,6 +65,15 @@ function Editor({ projectId, onClose, drafts, deps }: EditorPageProps & { drafts
   const library = useLibrary(deps?.library ?? libraryApi);
   // Session de médias (bail, jetons) : identifiant propre à cet onglet.
   const [session] = useState(() => new EditorMediaSession(projectId, uuid(), editorApi));
+  // Vignettes (image source masquée) : fond du recadrage à la souris dans l'inspecteur.
+  const [sprite, setSprite] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    if (media?.thumbnails) void session.url(media.thumbnails.id).then((u) => alive && setSprite(u));
+    return () => {
+      alive = false;
+    };
+  }, [media?.thumbnails, session]);
 
   useEffect(() => {
     void store.getState().load();
@@ -370,6 +379,9 @@ function Editor({ projectId, onClose, drafts, deps }: EditorPageProps & { drafts
           onSelect={(x) => ui.getState().select(x)}
           library={library}
           libraryApi={deps?.library ?? libraryApi}
+          thumbs={
+            sprite && media?.thumbnails?.layout ? { sprite, layout: media.thumbnails.layout } : null
+          }
         />
       </div>
 

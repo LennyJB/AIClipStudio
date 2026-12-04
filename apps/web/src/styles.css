@@ -570,6 +570,25 @@ ul.proposals > li {
   pointer-events: none;
   z-index: 3;
 }
+/* Poignée de la tête de lecture : zone de saisie large, au-dessus de la règle. */
+.tl-playhead-handle {
+  position: absolute;
+  top: 0;
+  width: 14px;
+  height: 22px;
+  margin-left: -6px;
+  background: #e33;
+  border-radius: 3px 3px 7px 7px;
+  cursor: ew-resize;
+  z-index: 4;
+  touch-action: none;
+}
+.tl-playhead-handle:hover {
+  background: #ff5a5a;
+}
+.timeline-body {
+  cursor: text;
+}
 .tl-snap {
   position: absolute;
   top: 0;
@@ -881,4 +900,23 @@ ul.proposals > li {
 }
 .style-changed {
   background: var(--mic-bg);
+}
+/* Recadrage d'un calque à la souris (image source 16:9). */
+.crop-picker-frame {
+  position: relative;
+  background-color: #222;
+  background-repeat: no-repeat;
+  border: 1px solid var(--neutral-bg);
+  cursor: crosshair;
+  touch-action: none;
+}
+.crop-picker-frame.disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+.crop-picker-rect {
+  position: absolute;
+  border: 2px solid #4ade80;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
 }

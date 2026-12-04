@@ -220,6 +220,32 @@ test('conflit : geste construit sur une ancienne tête refusé sans perte ; rech
   await b.close();
 });
 
+test('tête de lecture : la poignée se fait glisser, un clic dans une zone vide y place la lecture', async ({
+  page,
+}) => {
+  await open(page);
+  const v = await version(page);
+  const slider = page.getByRole('slider', { name: 'Tête de lecture' });
+  const at = async () => Number(await slider.getAttribute('aria-valuenow'));
+  await page.getByTestId('ruler').click({ position: { x: 5, y: 5 } });
+  const start = await at();
+  const h = (await page.getByTestId('tl-playhead-handle').boundingBox())!;
+  await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++)
+    await page.mouse.move(h.x + h.width / 2 + i * 20, h.y + h.height / 2);
+  await page.mouse.up();
+  const dragged = await at();
+  expect(dragged).toBeGreaterThan(start + 500);
+  // Clic dans une zone vide (piste des effets, sans effet) : la lecture s'y place.
+  const row = (await page.getByLabel('Piste des effets', { exact: true }).boundingBox())!;
+  await page.mouse.click(row.x + 30, row.y + row.height / 2);
+  const clicked = await at();
+  expect(clicked).toBeLessThan(dragged);
+  // Déplacer la lecture ne modifie pas le projet.
+  expect(await version(page)).toBe(v);
+});
+
 test('rognage au pointeur : un glissement = UNE entrée d’historique', async ({ page }) => {
   await open(page);
   const v = await version(page);
@@ -262,6 +288,32 @@ test('disposition libre : poignées sur l’aperçu, un déplacement = une entr�
   // Annuler revient à la position d'avant (même réducteur, inverse exacte).
   await page.keyboard.press('Control+z');
   await expect.poll(async () => Math.round((await layer.boundingBox())!.y)).toBe(Math.round(b.y));
+});
+
+test('calques libres : ajouter une cam, dupliquer, recadrer à la souris, supprimer', async ({
+  page,
+}) => {
+  await open(page);
+  const v = await version(page);
+  await page.getByTestId('layout-preset').selectOption('custom');
+  await expect.poll(() => version(page)).toBe(v + 1);
+  const list = page.getByTestId('calques-liste').locator('li');
+  const n = await list.count();
+  await page.getByTestId('calque-ajouter-cam').click();
+  await expect(list).toHaveCount(n + 1);
+  await expect(page.getByTestId('crop-picker')).toBeVisible();
+  // Tracé du recadrage : un seul geste enregistré.
+  const before = await version(page);
+  const box = (await page.getByTestId('crop-picker').boundingBox())!;
+  await page.mouse.move(box.x + 10, box.y + 10);
+  await page.mouse.down();
+  for (let i = 1; i <= 6; i++) await page.mouse.move(box.x + 10 + i * 15, box.y + 10 + i * 8);
+  await page.mouse.up();
+  await expect.poll(() => version(page)).toBe(before + 1);
+  await page.getByTestId('calque-dupliquer').click();
+  await expect(list).toHaveCount(n + 2);
+  await page.getByTestId('calque-supprimer').click();
+  await expect(list).toHaveCount(n + 1);
 });
 
 test('sous-titre ajouté : texte affiché pseudonymisé par le serveur, comme dans l’export', async ({

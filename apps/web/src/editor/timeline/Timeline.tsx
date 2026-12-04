@@ -258,7 +258,17 @@ export function Timeline({
         <div className="tl-label">Effets sonores</div>
       </div>
       <div className="timeline-scroll">
-        <div className="timeline-body" ref={rootRef} style={{ width }}>
+        <div
+          className="timeline-body"
+          ref={rootRef}
+          style={{ width }}
+          onPointerDown={(e) => {
+            // Clic dans une zone VIDE de la timeline (pas sur un élément) : la lecture s'y place.
+            const t = e.target as HTMLElement;
+            if (t === e.currentTarget || t.classList.contains('tl-row'))
+              start(e, { kind: 'scrub' });
+          }}
+        >
           <div
             className="tl-row tl-ruler"
             data-testid="ruler"
@@ -580,6 +590,18 @@ export function Timeline({
             className="tl-playhead"
             style={{ left: msToPx(playhead, pxPerSec) }}
             data-testid="tl-playhead"
+          />
+          {/* Poignée de la tête de lecture : se saisit et se fait glisser (avec aimantation). */}
+          <div
+            className="tl-playhead-handle"
+            style={{ left: msToPx(playhead, pxPerSec) }}
+            data-testid="tl-playhead-handle"
+            role="slider"
+            aria-label="Tête de lecture"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(total)}
+            aria-valuenow={Math.round(playhead)}
+            onPointerDown={(e) => start(e, { kind: 'scrub' })}
           />
           {snapAt !== null && (
             <div className="tl-snap" style={{ left: msToPx(snapAt, pxPerSec) }} />
