@@ -4,6 +4,7 @@ import { formatDuration } from '../format';
 import { warningLabel } from './media-warnings';
 import { AnalysisPanel } from './AnalysisPanel';
 import { ImportRecordings } from './ImportRecordings';
+import { RemoveRecordingDialog } from './RemoveRecordingDialog';
 import { cloudProvider, cloudWarning } from './source-location';
 import { ContentTypesPanel } from './ContentTypesPanel';
 import { ClipsPanel } from './clips/ClipsPanel';
@@ -84,6 +85,13 @@ export function Recordings() {
   };
 
   const current = recordings?.find((r) => r.id === selected) ?? null;
+  const [removing, setRemoving] = useState<Recording | null>(null);
+  const onRemoved = (r: Recording) => {
+    setRecordings((list) => (list ?? []).filter((x) => x.id !== r.id));
+    if (selected === r.id) setSelected(null);
+    setRemoving(null);
+    setNotice(`Retiré : ${r.fileName} (la vidéo originale et les exports sont conservés)`);
+  };
 
   return (
     <>
@@ -121,10 +129,26 @@ export function Recordings() {
                     {' '}
                     · partiellement exploitable
                   </span>
-                )}
+                )}{' '}
+                <button
+                  type="button"
+                  className="link small"
+                  onClick={() => setRemoving(r)}
+                  aria-label={`Retirer ${r.fileName}`}
+                >
+                  Retirer…
+                </button>
               </li>
             ))}
           </ul>
+        )}
+        {removing && (
+          <RemoveRecordingDialog
+            key={removing.id}
+            recording={removing}
+            onRemoved={onRemoved}
+            onClose={() => setRemoving(null)}
+          />
         )}
         {current && <RecordingHealth recording={current} />}
       </section>

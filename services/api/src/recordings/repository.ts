@@ -43,6 +43,8 @@ export interface RecordingDto {
   scan: MediaScanSummary | null;
   createdAt: string;
   audioTracks: AudioTrackDto[];
+  /** Date du retrait (migration 14) : l'enregistrement est masqué ; null s'il est actif. */
+  removedAt: string | null;
 }
 
 export interface JobFile {
@@ -72,6 +74,7 @@ export interface JobDto {
 
 interface RecordingRow {
   id: string;
+  removed_at: string | null;
   source_path: string;
   file_name: string;
   size_bytes: number;
@@ -213,6 +216,27 @@ export class RecordingRepository {
     })();
   }
 
+  /**
+   * Rétablit un enregistrement retiré, réimporté par le créateur (même empreinte), à son
+   * emplacement ACTUEL : il repart de zéro (ses données avaient été effacées au retrait).
+   */
+  restore(id: string, source: { path: string; fileName: string; mtimeMs: number }): void {
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `UPDATE recordings SET removed_at = NULL, source_path = ?, file_name = ?, mtime_ms = ?,
+             updated_at = ${NOW} WHERE id = ? AND removed_at IS NOT NULL`,
+        )
+        .run(source.path, source.fileName, source.mtimeMs, id);
+      this.db
+        .prepare(
+          `INSERT INTO recording_removals (recording_id, action, file_name, summary_json)
+           VALUES (?, 'restored', ?, '{}')`,
+        )
+        .run(id, source.fileName);
+    })();
+  }
+
   findIdByFingerprint(fingerprint: string): string | null {
     const row = this.db
       .prepare('SELECT id FROM recordings WHERE fingerprint = ?')
@@ -256,11 +280,15 @@ export class RecordingRepository {
       scan: media.scan ?? null,
       createdAt: row.created_at,
       audioTracks,
+      removedAt: row.removed_at ?? null,
     };
   }
 
+  /** Enregistrements ACTIFS (les enregistrements retirés sont masqués). */
   list(): RecordingDto[] {
-    const ids = this.db.prepare('SELECT id FROM recordings ORDER BY created_at DESC').all() as {
+    const ids = this.db
+      .prepare('SELECT id FROM recordings WHERE removed_at IS NULL ORDER BY created_at DESC')
+      .all() as {
       id: string;
     }[];
     return ids.map((r) => this.get(r.id)).filter((r): r is RecordingDto => r !== null);

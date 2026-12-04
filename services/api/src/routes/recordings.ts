@@ -31,6 +31,7 @@ const StemsBody = z
   .strict()
   .refine((b) => b.srcEndMs > b.srcStartMs, 'srcEndMs doit être supérieur à srcStartMs');
 const IdParams = z.object({ id: z.uuid() });
+const RemovalBody = z.object({ confirmFileName: z.string().min(1).max(512) }).strict();
 const TrackParams = z.object({ id: z.uuid(), audioIndex: z.coerce.number().int().min(0).max(63) });
 const PreviewBody = z.object({ startMs: z.number().int().nonnegative() }).strict();
 const PreviewQuery = z.object({ startMs: z.coerce.number().int().nonnegative() }).strict();
@@ -72,7 +73,8 @@ export function registerRecordingRoutes(app: FastifyInstance, ctx: AppContext, s
 
   const getOr404 = (id: string) => {
     const rec = recordings.get(id);
-    if (!rec) throw new AppError('NOT_FOUND', 'Enregistrement introuvable');
+    // Un enregistrement retiré est masqué partout (réimporter le fichier le rétablit).
+    if (!rec || rec.removedAt) throw new AppError('NOT_FOUND', 'Enregistrement introuvable');
     return rec;
   };
   const statusCode = (status: 'ready' | 'pending') => (status === 'ready' ? 200 : 202);
@@ -182,6 +184,25 @@ export function registerRecordingRoutes(app: FastifyInstance, ctx: AppContext, s
       '.wav',
     );
     return sendWav(req, reply, file);
+  });
+
+  /**
+   * Retrait : ce qui sera effacé, ce qui est conservé, et ce qui l'empêche maintenant (traitement
+   * en cours, rendu, éditeur ouvert). Ne modifie rien.
+   */
+  app.get('/api/recordings/:id/removal', async (req) => {
+    const { id } = parse(IdParams, req.params);
+    return services.removal.preview(id);
+  });
+
+  /**
+   * Retire l'enregistrement : `confirmFileName` doit être exactement son nom de fichier
+   * (confirmation explicite). L'original et les exports ne sont jamais touchés.
+   */
+  app.post('/api/recordings/:id/removal', async (req) => {
+    const { id } = parse(IdParams, req.params);
+    const { confirmFileName } = parse(RemovalBody, req.body ?? {});
+    return services.removal.remove(id, confirmFileName);
   });
 
   /** WAV 16 kHz mono pour Whisper (tout l'enregistrement). 200 si prêt, 202 si en préparation. */

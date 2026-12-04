@@ -1,0 +1,30 @@
+/* Retrait d'un enregistrement (provisoire : repris par la refonte de l'interface). */
+.remove-dialog {
+  border: 2px solid var(--error);
+  border-radius: 8px;
+  padding: 0.8rem 1rem;
+  margin: 0.75rem 0;
+  background: var(--card);
+}
+.remove-dialog h3 {
+  margin-top: 0;
+}
+.remove-actions {
+  display: flex;
+  gap: 0.6rem;
+  justify-content: flex-end;
+  margin-top: 0.6rem;
+}
+.remove-dialog button.danger {
+  background: var(--error);
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 0.4rem 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.remove-dialog button.danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

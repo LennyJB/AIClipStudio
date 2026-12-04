@@ -83,6 +83,24 @@ export interface ComparisonGroup {
   sameDevices: boolean;
 }
 
+/** Aperçu du retrait d'un enregistrement (voir `GET /api/recordings/:id/removal`). */
+export interface RemovalPreview {
+  recordingId: string;
+  fileName: string;
+  willDelete: {
+    transcriptions: number;
+    analyses: number;
+    proposals: number;
+    clipProjects: number;
+    renders: number;
+    contentDetections: number;
+    derivatives: number;
+    jobs: number;
+  };
+  kept: string[];
+  blockers: { kind: 'job' | 'render' | 'editor'; detail: string }[];
+}
+
 /** Piste et sa vérification (voir `GET /api/recordings/:id/tracks`). */
 export interface TrackOverview {
   audioIndex: number;
@@ -205,6 +223,15 @@ export const api = {
    */
   importRecording: (body: { path: string; gameId?: string }) =>
     getJson<{ recording: Recording; created: boolean }>('/api/recordings', send('POST', body)),
+  /** Ce que le retrait effacera, ce qu'il conserve et ce qui l'empêche (ne modifie rien). */
+  removalPreview: (recordingId: string) =>
+    getJson<RemovalPreview>(`/api/recordings/${recordingId}/removal`),
+  /** Retrait confirmé par le nom exact du fichier (original et exports conservés). */
+  removeRecording: (recordingId: string, confirmFileName: string) =>
+    getJson<RemovalPreview & { removedAt: string }>(
+      `/api/recordings/${recordingId}/removal`,
+      send('POST', { confirmFileName }),
+    ),
   /** Pistes : rôle, provenance, usage et transcriptions existantes. */
   tracks: (recordingId: string) =>
     getJson<{ tracks: TrackOverview[]; toTranscribe: number[]; unconfirmed: number[] }>(

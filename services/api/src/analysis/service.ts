@@ -255,7 +255,8 @@ export class AnalysisService {
 
   private recording(recordingId: string): RecordingDto {
     const rec = this.recordings.get(recordingId);
-    if (!rec) throw new AppError('NOT_FOUND', 'Enregistrement introuvable');
+    // Un enregistrement retiré n'est plus analysable (aucun appel, aucune dépense).
+    if (!rec || rec.removedAt) throw new AppError('NOT_FOUND', 'Enregistrement introuvable');
     return rec;
   }
 

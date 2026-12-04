@@ -16,6 +16,7 @@ import { RenderService } from './clips/render-service';
 import { ContentTypeService } from './content/service';
 import { WindowsFilePicker, type FilePicker } from './recordings/file-picker';
 import { SourceLocations } from './recordings/source-location';
+import { RecordingRemovalService } from './recordings/removal';
 import { StyleService } from './style/service';
 import { RawExportService } from './clips/raw-export';
 
@@ -39,6 +40,8 @@ export interface Services {
   filePicker: FilePicker;
   /** Emplacement des originaux (disque local ou dossier synchronisé en ligne). */
   sourceLocations: SourceLocations;
+  /** Retrait d'un enregistrement (données dérivées effacées, original et exports conservés). */
+  removal: RecordingRemovalService;
   /** Apprentissage du style de montage (étape 10). */
   style: StyleService;
   /** Export brut (MP4 au format d'origine, vidéo copiée, son mixé). */
@@ -129,6 +132,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
     contentTypes,
     filePicker: opts.filePicker ?? new WindowsFilePicker(),
     sourceLocations: new SourceLocations(),
+    removal: new RecordingRemovalService(ctx),
     style,
     rawExports,
   };

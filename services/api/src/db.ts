@@ -1099,6 +1099,31 @@ export const MIGRATIONS: readonly Migration[] = [
         CHECK (progress_detail_json IS NULL OR json_valid(progress_detail_json))`);
     },
   },
+  {
+    // Retrait d'un enregistrement (docs/architecture.md § 20). La ligne de l'enregistrement est
+    // CONSERVÉE, masquée (removed_at) : des journaux en ajout seul la référencent (accords
+    // d'export). Ses données régénérables ou dérivées sont effacées par le service de retrait ;
+    // l'original et les exports ne sont jamais touchés. Un réimport du même fichier le rétablit.
+    // Chaque retrait et rétablissement est tracé dans un journal en ajout seul.
+    version: 14,
+    name: 'recording_removal',
+    sql: `
+      ALTER TABLE recordings ADD COLUMN removed_at TEXT;
+      CREATE TABLE recording_removals (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        recording_id  TEXT NOT NULL REFERENCES recordings(id),
+        action        TEXT NOT NULL CHECK (action IN ('removed','restored')),
+        file_name     TEXT NOT NULL,
+        summary_json  TEXT NOT NULL CHECK (json_valid(summary_json)),
+        created_at    TEXT NOT NULL DEFAULT (${NOW})
+      );
+      CREATE INDEX recording_removals_recording ON recording_removals(recording_id, id);
+      CREATE TRIGGER recording_removals_no_update BEFORE UPDATE ON recording_removals
+      BEGIN SELECT RAISE(ABORT, 'recording_removals : journal en ajout seul'); END;
+      CREATE TRIGGER recording_removals_no_delete BEFORE DELETE ON recording_removals
+      BEGIN SELECT RAISE(ABORT, 'recording_removals : journal en ajout seul'); END;
+    `,
+  },
 ];
 
 export function openDatabase(

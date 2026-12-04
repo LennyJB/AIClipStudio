@@ -87,6 +87,17 @@ async function importValidated(
 
   const fp = await fingerprintFile(source.path);
   const existingId = repo.findIdByFingerprint(fp.hash);
+  if (existingId && repo.get(existingId)?.removedAt) {
+    // Réimport d'un enregistrement retiré : rétabli, à son emplacement actuel, sans ses
+    // anciennes données (effacées au retrait).
+    repo.restore(existingId, {
+      path: source.path,
+      fileName: path.basename(source.path),
+      mtimeMs: fp.mtimeMs,
+    });
+    ctx.log.info({ recordingId: existingId, path: source.path }, 'Enregistrement retiré rétabli');
+    return { recording: repo.get(existingId)!, created: true };
+  }
   if (existingId) {
     ctx.log.info({ recordingId: existingId, path: source.path }, 'Enregistrement déjà importé');
     return { recording: repo.get(existingId)!, created: false };
