@@ -99,11 +99,60 @@ export interface TrackOverview {
   needsTranscription: boolean;
 }
 
+export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'interrupted' | 'cancelled';
+
+/** Avancement d'une piste (temps source, ms) : miroir de `@acs/shared`. */
+export interface TrackProgress {
+  audioIndex: number;
+  transcriptionId: string;
+  durationMs: number | null;
+  positionMs: number;
+  status: 'pending' | 'running' | 'completed';
+}
+
+/**
+ * Progression détaillée d'une transcription, PERSISTÉE par le serveur : relue telle quelle après
+ * un rechargement de la page (aucun calcul local). Vitesse et temps restant sont nuls tant que
+ * la mesure n'est pas fiable.
+ */
+export interface TranscriptionProgressDetail {
+  kind: 'transcription';
+  stage: 'audio' | 'model' | 'transcribe' | 'done';
+  currentAudioIndex: number | null;
+  device: 'cuda' | 'cpu' | null;
+  computeType: string | null;
+  fallbackReason: string | null;
+  fallbackHint: { summary: string; fix: string | null } | null;
+  tracks: TrackProgress[];
+  processedAudioMs: number;
+  transcribeElapsedMs: number;
+  realtimeFactor: number | null;
+  etaMs: number | null;
+  updatedAt: string;
+}
+
 export interface Job {
   id: string;
-  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'interrupted' | 'cancelled';
+  type?: string;
+  recordingId?: string | null;
+  status: JobStatus;
   progress: number;
   error: { code: string; message: string } | null;
+  progressDetail?: TranscriptionProgressDetail | null;
+  createdAt?: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+}
+
+/** Ligne du centre des traitements. */
+export interface JobListItem extends Job {
+  type: string;
+  recordingId: string | null;
+  fileName: string | null;
+  retryable: boolean;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
 }
 
 export interface TranscriptionConfig {
@@ -189,16 +238,41 @@ export const api = {
       `/api/recordings/${recordingId}/transcript?${params.toString()}`,
     );
   },
-  startTranscription: (recordingId: string, model: string) =>
+  /**
+   * Lance (ou reprend) la transcription. `audioIndexes` : seulement ces pistes ; `force` :
+   * retranscrire même si une transcription identique existe.
+   */
+  startTranscription: (
+    recordingId: string,
+    model: string,
+    opts: { audioIndexes?: number[]; force?: boolean } = {},
+  ) =>
     getJson<{ status: 'ready' | 'pending'; job: Job | null }>(
       `/api/recordings/${recordingId}/transcriptions`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model }),
+        body: JSON.stringify({ model, ...opts }),
       },
     ),
   job: (jobId: string) => getJson<{ job: Job }>(`/api/jobs/${jobId}`),
+  /** Traitements d'un enregistrement (les plus récents d'abord) : reprise du suivi au chargement. */
+  recordingJobs: (recordingId: string) =>
+    getJson<{ jobs: Job[] }>(`/api/recordings/${recordingId}`).then((r) => r.jobs),
+  /** Centre des traitements : actifs d'abord, puis les plus récents. */
+  jobs: (q: { status?: JobStatus[]; limit?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (q.status?.length) params.set('status', q.status.join(','));
+    if (q.limit) params.set('limit', String(q.limit));
+    const qs = params.toString();
+    return getJson<{ jobs: JobListItem[]; running: Record<string, string | null> }>(
+      `/api/jobs${qs ? `?${qs}` : ''}`,
+    );
+  },
+  cancelJob: (jobId: string) =>
+    getJson<{ job: Job }>(`/api/jobs/${jobId}/cancel`, { method: 'POST' }),
+  retryJob: (jobId: string) =>
+    getJson<{ job: Job; created: boolean }>(`/api/jobs/${jobId}/retry`, { method: 'POST' }),
 };
 
 /* ------------------------------------------------------------------ */

@@ -32,7 +32,9 @@ export type JobType =
   | 'render_clip'
   | 'video_proxy'
   | 'thumbnail_sprite'
-  | 'detect_content_types';
+  | 'detect_content_types'
+  | 'analyze_style_reference'
+  | 'export_raw_clip';
 
 /**
  * File d'exécution :
@@ -42,3 +44,47 @@ export type JobType =
  *                    l'étape 4b), indépendante du GPU.
  */
 export type JobLane = 'heavy' | 'interactive' | 'analysis';
+
+/** Étape d'une transcription en cours. */
+export type TranscriptionStage = 'audio' | 'model' | 'transcribe' | 'done';
+
+/** Avancement d'une piste dans un traitement de transcription (temps SOURCE, ms). */
+export interface TrackProgress {
+  audioIndex: number;
+  transcriptionId: string;
+  /** Durée de la piste ; null tant que l'audio d'entrée n'est pas prêt. */
+  durationMs: number | null;
+  /** Position atteinte (ms source), toujours ≤ durationMs. */
+  positionMs: number;
+  status: 'pending' | 'running' | 'completed';
+}
+
+/**
+ * Progression DÉTAILLÉE d'une transcription, persistée avec le traitement (`jobs`) et relue par
+ * l'interface après un rechargement. Toutes les valeurs sont MESURÉES (aucune estimation
+ * fictive) : `realtimeFactor` et `etaMs` restent nuls tant que la mesure n'est pas fiable.
+ */
+export interface TranscriptionProgressDetail {
+  kind: 'transcription';
+  stage: TranscriptionStage;
+  /** Piste en cours (index audio), null hors transcription. */
+  currentAudioIndex: number | null;
+  /** Périphérique RÉELLEMENT utilisé par le modèle chargé (null avant le chargement). */
+  device: 'cuda' | 'cpu' | null;
+  computeType: string | null;
+  /** Raison exacte d'un repli CPU après échec CUDA (null si aucun repli). */
+  fallbackReason: string | null;
+  /** Explication de ce repli (cause probable et correction), déduite du message d'origine. */
+  fallbackHint: { summary: string; fix: string | null } | null;
+  tracks: TrackProgress[];
+  /** Audio transcrit pendant ce traitement (ms) et temps de transcription correspondant (ms). */
+  processedAudioMs: number;
+  transcribeElapsedMs: number;
+  /** Audio traité / temps de traitement (ex. 20 = 20× plus rapide que le temps réel). */
+  realtimeFactor: number | null;
+  /** Temps restant estimé (ms), seulement lorsque la mesure de vitesse est fiable. */
+  etaMs: number | null;
+  updatedAt: string;
+}
+
+export type JobProgressDetail = TranscriptionProgressDetail;

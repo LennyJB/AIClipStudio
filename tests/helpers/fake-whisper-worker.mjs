@@ -69,6 +69,9 @@ function init(cmd) {
     cudaDeviceCount: cudaCount,
     loadMs: 12,
     fallback: fb,
+    // Comme le vrai worker : CUDA n'est « vérifié » qu'après une inférence de contrôle réussie.
+    verified: device === 'cuda',
+    warmupMs: device === 'cuda' ? 5 : null,
   });
 }
 

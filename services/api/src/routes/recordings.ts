@@ -5,6 +5,7 @@ import { AppError, TrackRoleSchema } from '@acs/shared';
 import type { AppContext } from '../context';
 import { MediaAccess } from '../clips/media-access';
 import { fileNameOf, filterPickedPaths } from '../recordings/file-picker';
+import { RETRYABLE_JOB_TYPES } from '../jobs/runner';
 import { importRecording } from '../recordings/import';
 import { TRACK_PREVIEW_MS, tracksOverview } from '../recordings/tracks-overview';
 import { openServableFile } from '../review/servable-file';
@@ -33,6 +34,24 @@ const IdParams = z.object({ id: z.uuid() });
 const TrackParams = z.object({ id: z.uuid(), audioIndex: z.coerce.number().int().min(0).max(63) });
 const PreviewBody = z.object({ startMs: z.number().int().nonnegative() }).strict();
 const PreviewQuery = z.object({ startMs: z.coerce.number().int().nonnegative() }).strict();
+const JOB_STATUSES = [
+  'queued',
+  'running',
+  'succeeded',
+  'failed',
+  'interrupted',
+  'cancelled',
+] as const;
+const JobsQuery = z
+  .object({
+    status: z
+      .string()
+      .optional()
+      .transform((v) => (v ? v.split(',').filter(Boolean) : undefined))
+      .pipe(z.array(z.enum(JOB_STATUSES)).max(6).optional()),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+  })
+  .strict();
 const AnyIdParams = z.object({ id: z.string().min(1).max(64) });
 
 export function registerRecordingRoutes(app: FastifyInstance, ctx: AppContext, services: Services) {
@@ -184,6 +203,27 @@ export function registerRecordingRoutes(app: FastifyInstance, ctx: AppContext, s
     const { id } = parse(AnyIdParams, req.params);
     const res = derivatives.requestWaveform(id);
     return reply.status(statusCode(res.status)).send(res);
+  });
+
+  /**
+   * Centre des traitements : traitements actifs puis récents, tous enregistrements confondus,
+   * avec leur progression détaillée persistée. `retryable` : relance sûre depuis l'interface.
+   */
+  app.get('/api/jobs', async (req) => {
+    const q = parse(JobsQuery, req.query);
+    return {
+      jobs: jobs
+        .listRecent({ ...(q.status ? { statuses: q.status } : {}), limit: q.limit })
+        .map((j) => ({ ...j, retryable: RETRYABLE_JOB_TYPES.includes(j.type) })),
+      running: runner.running(),
+    };
+  });
+
+  /** Relance d'un traitement échoué, annulé ou interrompu (reprise au point de contrôle). */
+  app.post('/api/jobs/:id/retry', async (req, reply) => {
+    const { id } = parse(IdParams, req.params);
+    const res = runner.retry(id);
+    return reply.status(res.created ? 202 : 200).send(res);
   });
 
   app.get('/api/jobs/:id', async (req) => {

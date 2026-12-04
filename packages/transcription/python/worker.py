@@ -151,6 +151,28 @@ def default_model_factory(opts: InitOptions, device: str, compute_type: str):
     return model
 
 
+def default_warmup(model: Any) -> None:
+    """
+    Inférence de contrôle (1 s de silence, sans VAD) : CHARGER un modèle sur CUDA ne prouve pas
+    que l'inférence fonctionne. cuBLAS et cuDNN ne sont chargés qu'au premier calcul : sans
+    cette vérification, un GPU « détecté » pourrait être annoncé alors que la première tranche
+    échouerait (cas constaté sous Windows : cublas64_12.dll absent du venv).
+    """
+    import numpy as np
+
+    base = model.model if type(model).__name__ == "BatchedInferencePipeline" else model
+    segments, _ = base.transcribe(
+        np.zeros(SAMPLE_RATE, dtype="float32"),
+        language="en",
+        beam_size=1,
+        vad_filter=False,
+        without_timestamps=True,
+        condition_on_previous_text=False,
+    )
+    for _ in segments:  # le décodage a lieu pendant l'itération
+        pass
+
+
 def cuda_device_count() -> int:
     try:
         import ctranslate2
@@ -181,6 +203,7 @@ class Worker:
     model_factory: Callable[[InitOptions, str, str], Any] = default_model_factory
     cuda_count: Callable[[], int] = cuda_device_count
     versions: Callable[[], tuple[str, str]] = engine_versions
+    warmup: Callable[[Any], None] = default_warmup
     opts: Optional[InitOptions] = None
     model: Any = None
     device: str = "cpu"
@@ -225,8 +248,15 @@ class Worker:
             if wanted == "cpu":
                 log("aucun GPU CUDA détecté : CPU")
         fallback = None
+        warmup_ms: Optional[int] = None
         try:
             self._load(wanted, resolve_compute_type(wanted, self.opts.compute_type))
+            if wanted == "cuda":
+                # Le périphérique annoncé doit être CONFIRMÉ par une inférence réelle.
+                t0 = time.perf_counter()
+                self.warmup(self.model)
+                warmup_ms = int((time.perf_counter() - t0) * 1000)
+                log(f"inférence de contrôle sur CUDA réussie ({warmup_ms} ms)")
         except Exception as err:  # noqa: BLE001
             if wanted != "cuda" or not is_cuda_error(err):
                 raise
@@ -245,6 +275,9 @@ class Worker:
                 "cudaDeviceCount": cuda_count,
                 "loadMs": int((time.perf_counter() - started) * 1000),
                 "fallback": fallback,
+                # Inférence de contrôle réussie sur le périphérique annoncé (CUDA seulement).
+                "verified": self.device == "cuda" and warmup_ms is not None,
+                "warmupMs": warmup_ms,
             }
         )
 
@@ -390,7 +423,63 @@ def stdout_emit(message: dict) -> None:
     sys.stdout.flush()
 
 
+# Bibliothèques NVIDIA chargées par CTranslate2 4.x (CUDA 12, cuDNN 9) sous Windows.
+WINDOWS_CUDA_LIBRARIES = ("cublas64_12.dll", "cublasLt64_12.dll", "cudnn64_9.dll")
+
+
+def diagnose(dll_dirs: list, platform: Optional[str] = None, load_library=None) -> dict:
+    """
+    Diagnostic de l'environnement de transcription, sans charger de modèle : interpréteur et venv
+    réellement utilisés, versions, GPU vus par CTranslate2, types de calcul CUDA disponibles et,
+    sous Windows, présence de chaque bibliothèque NVIDIA requise (cause la plus fréquente d'un
+    repli CPU). Renvoie un dictionnaire JSON.
+    """
+    import os
+
+    plat = platform or sys.platform
+    info: dict[str, Any] = {
+        "python": sys.version.split()[0],
+        "executable": sys.executable,
+        "prefix": sys.prefix,
+        "inVenv": sys.prefix != getattr(sys, "base_prefix", sys.prefix),
+        "platform": plat,
+        "dllDirs": dll_dirs,
+    }
+    engine_version, ct2_version = engine_versions()
+    info["fasterWhisper"] = engine_version
+    info["ctranslate2"] = ct2_version
+    info["cudaDeviceCount"] = cuda_device_count()
+    try:
+        import ctranslate2
+
+        info["cudaComputeTypes"] = sorted(ctranslate2.get_supported_compute_types("cuda"))
+    except Exception as err:  # noqa: BLE001
+        info["cudaComputeTypes"] = []
+        info["cudaComputeTypesError"] = f"{type(err).__name__}: {err}"[:500]
+    libraries: dict[str, Optional[str]] = {}
+    if plat == "win32":
+        loader = load_library
+        if loader is None:
+            import ctypes
+
+            loader = ctypes.WinDLL  # type: ignore[attr-defined]
+        for name in WINDOWS_CUDA_LIBRARIES:
+            try:
+                loader(name)
+                libraries[name] = None
+            except OSError as err:
+                libraries[name] = str(err)[:300] or "introuvable"
+    info["libraries"] = libraries
+    info["missingLibraries"] = [k for k, v in libraries.items() if v is not None]
+    info["env"] = {"CUDA_PATH": os.environ.get("CUDA_PATH")}
+    return info
+
+
 def main() -> int:
+    if "--diagnose" in sys.argv[1:]:
+        dirs = register_nvidia_dll_dirs()
+        print(json.dumps(diagnose(dirs), ensure_ascii=False))
+        return 0
     for path in register_nvidia_dll_dirs():
         log(f"DLL NVIDIA : {path}")
     worker = Worker(
@@ -398,6 +487,7 @@ def main() -> int:
         model_factory=default_model_factory,
         cuda_count=cuda_device_count,
         versions=engine_versions,
+        warmup=default_warmup,
     )
     for line in sys.stdin:
         line = line.strip()

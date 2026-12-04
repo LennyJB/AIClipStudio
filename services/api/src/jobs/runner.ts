@@ -1,12 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { AppError, isAppError, type JobLane, type JobType } from '@acs/shared';
+import {
+  AppError,
+  isAppError,
+  type JobLane,
+  type JobProgressDetail,
+  type JobType,
+} from '@acs/shared';
 import type { AppContext } from '../context';
 import { JobRepository, type JobDto, type JobFile } from '../recordings/repository';
 
 export interface JobHandlerContext {
   signal: AbortSignal;
-  /** Progression globale du travail (0..1). Écriture en base limitée en fréquence. */
-  reportProgress: (ratio: number) => void;
+  /**
+   * Progression globale du travail (0..1), avec un détail facultatif persisté (relu après un
+   * rechargement de l'interface). Écriture en base limitée en fréquence, sauf changement
+   * d'étape, de piste ou de périphérique (toujours écrit immédiatement).
+   */
+  reportProgress: (ratio: number, detail?: JobProgressDetail) => void;
 }
 
 /** Un handler renvoie le résultat du traitement (enregistré en JSON). */
@@ -28,6 +38,24 @@ export interface RunnerHooks {
 }
 
 const PROGRESS_MIN_INTERVAL_MS = 1000;
+
+/**
+ * Traitements qu'il est SÛR de relancer tels quels depuis l'interface : leur exécution reprend
+ * là où elle s'était arrêtée (checkpoint des transcriptions) ou est déterministe et locale.
+ * Exclus : `run_analysis` (appels payants à Claude, relancés seulement depuis l'analyse, avec
+ * son budget), le rendu et les dérivés à la demande (redemandés par l'écran qui les utilise,
+ * avec leurs fichiers protégés).
+ */
+export const RETRYABLE_JOB_TYPES: readonly JobType[] = [
+  'transcribe_recording',
+  'detect_content_types',
+];
+
+const sameStep = (a: JobProgressDetail | undefined, b: JobProgressDetail) =>
+  a !== undefined &&
+  a.stage === b.stage &&
+  a.currentAudioIndex === b.currentAudioIndex &&
+  a.device === b.device;
 const LANES: readonly JobLane[] = ['heavy', 'interactive', 'analysis'];
 
 interface LaneState {
@@ -108,6 +136,41 @@ export class JobRunner {
     return this.jobs.get(jobId)!;
   }
 
+  /**
+   * Relance un traitement échoué, annulé ou interrompu : un NOUVEAU traitement de même type,
+   * mêmes paramètres et même clé de cible (le traitement d'origine reste dans l'historique).
+   * Si un traitement identique est déjà actif, il est renvoyé (aucun doublon).
+   */
+  retry(jobId: string): { job: JobDto; created: boolean } {
+    const job = this.jobs.get(jobId);
+    if (!job) throw new AppError('NOT_FOUND', 'Traitement introuvable');
+    if (!['failed', 'cancelled', 'interrupted'].includes(job.status)) {
+      throw new AppError('CONFLICT', `Seul un traitement arrêté se relance (état : ${job.status})`);
+    }
+    if (!RETRYABLE_JOB_TYPES.includes(job.type)) {
+      throw new AppError(
+        'VALIDATION_FAILED',
+        `Ce traitement (${job.type}) se relance depuis l’écran qui l’a demandé`,
+      );
+    }
+    return this.enqueue({
+      type: job.type,
+      lane: job.lane,
+      targetKey: job.targetKey,
+      recordingId: job.recordingId,
+      params: job.params,
+    });
+  }
+
+  /** Identifiant du traitement en cours dans chaque file (null si la file est libre). */
+  running(): Record<JobLane, string | null> {
+    return {
+      heavy: this.lanes.heavy.current?.id ?? null,
+      interactive: this.lanes.interactive.current?.id ?? null,
+      analysis: this.lanes.analysis.current?.id ?? null,
+    };
+  }
+
   /** Attend que toutes les files soient vides (tests, CLI). */
   async idle(): Promise<void> {
     for (;;) {
@@ -156,11 +219,14 @@ export class JobRunner {
     const started = Date.now();
 
     let lastWrite = 0;
-    const reportProgress = (ratio: number) => {
+    let lastDetail: JobProgressDetail | undefined;
+    const reportProgress = (ratio: number, detail?: JobProgressDetail) => {
       const now = Date.now();
-      if (now - lastWrite < PROGRESS_MIN_INTERVAL_MS && ratio < 1) return;
+      const stepChanged = detail !== undefined && !sameStep(lastDetail, detail);
+      if (now - lastWrite < PROGRESS_MIN_INTERVAL_MS && ratio < 1 && !stepChanged) return;
       lastWrite = now;
-      this.jobs.setProgress(job.id, ratio);
+      if (detail) lastDetail = detail;
+      this.jobs.setProgress(job.id, ratio, detail);
     };
 
     try {

@@ -205,3 +205,85 @@ que si tous les blocs ont tourné sur CUDA ; sinon « CPU (repli…) » ou « Mi
 
 Envoyez-moi les sorties : périphérique réel, facteur temps réel, et quelques segments comparés à ce
 que vous avez réellement dit.
+
+## 9. Fiabilité GPU et performances mesurées (RTX 5070)
+
+### Cause du repli CPU constaté au premier test
+
+`npm run doctor` voyait le GPU, mais le worker ne pouvait **rien calculer** dessus :
+`Library cublas64_12.dll is not found or cannot be loaded`. Les bibliothèques NVIDIA de
+`requirements-gpu.txt` n'étaient pas installées dans `.venv`. Le modèle se **chargeait** sur CUDA
+(cuBLAS n'est chargé qu'au premier calcul), puis la première tranche échouait et basculait sur CPU.
+
+Corrections :
+
+- **inférence de contrôle** (1 s de silence, sans VAD) juste après le chargement sur CUDA : le
+  worker n'annonce `cuda` (`verified: true`) qu'après un calcul réussi ; sinon, repli immédiat
+  avec le message d'origine ;
+- la **raison exacte** du repli est conservée (blocs, progression du traitement) et accompagnée
+  d'une explication (`explainCudaFailure` : bibliothèques manquantes, VRAM, GPU non pris en
+  charge, pilote…) et de la correction à appliquer ;
+- `worker.py --diagnose` (utilisé par `npm run doctor`) : interpréteur et venv **réellement**
+  utilisés, versions, types de calcul CUDA, présence de chaque DLL (`cublas64_12.dll`,
+  `cublasLt64_12.dll`, `cudnn64_9.dll`).
+
+### Banc d'essai
+
+`packages/transcription/python/benchmark.py` transcrit le **même échantillon** avec plusieurs
+configurations et mesure : chargement, durée, vitesse (× temps réel), pic de VRAM (`nvidia-smi`)
+et écart de mots (WER) entre configurations.
+
+Mesures du 29/11/2026 — RTX 5070 12 Go, Ryzen 7 7700, `large-v3-turbo`, faisceau 5, VAD active,
+10 min de la piste micro la plus parlée d'un stream réel (≈ 1 050 mots) :
+
+| Configuration                | Durée   | Vitesse | Pic VRAM\* | Écart de mots vs séquentiel GPU |
+| ---------------------------- | ------- | ------- | ---------- | ------------------------------- |
+| GPU float16, séquentiel      | 10,0 s  | 60×     | 3,5 Go     | — (référence)                   |
+| GPU float16, lots de 8       | 3,2 s   | 187×    | 4,4 Go     | 14,8 %                          |
+| GPU float16, lots de 16      | 3,0 s   | 201×    | 5,0 Go     | 14,1 %                          |
+| GPU int8_float16, lots de 16 | 2,9 s   | 205×    | 4,2 Go     | 12,5 %                          |
+| CPU int8, séquentiel         | 109,5 s | 5,5×    | —          | 8,0 %                           |
+
+\* mémoire GPU totale utilisée, ≈ 1,2 Go déjà occupés par Windows et les autres applications.
+
+Sur un passage peu parlé (≈ 400 mots en 10 min) : séquentiel GPU 36×, lots de 16 ≈ 305×, CPU 8×.
+
+**Lecture** : l'écart entre deux configurations n'est pas un taux d'erreur (aucune transcription
+de référence humaine). Mais les écarts des lots sont **systématiques** : des répliques courtes
+disparaissent (« le jeu est mort », « si si t'as si », « eh celui-là »), faute de contexte entre
+les fenêtres de 30 s. Ce sont précisément les échanges qui font les clips. Les configurations par
+lots s'accordent entre elles (0,5 %) : la différence vient du mode, pas du hasard.
+
+**Décisions** :
+
+- `WHISPER_BATCH_SIZE=0` reste la valeur par défaut : corriger CUDA suffit à passer de 5,5× à
+  60× (une piste de 6 h en ≈ 6 min) sans perte de répliques. Les lots restent disponibles pour
+  qui privilégie la vitesse ;
+- `float16` sur GPU (valeur `auto`) ; `int8_float16` seulement si la VRAM manque ;
+- **une transcription à la fois** sur le GPU : deux pistes en parallèle (deux workers) ne gagnent
+  que ≈ 11 % (19,4 s contre 21,9 s) pour une VRAM doublée (5,9 Go) et deux chargements de modèle.
+  Les pistes d'un enregistrement restent traitées l'une après l'autre dans la file `heavy`.
+
+Relancer le banc d'essai :
+
+```bash
+.venv\Scripts\python packages/transcription/python/benchmark.py --wav <WAV 16 kHz> --start 0 --duration 600 --configs cuda:float16:0 cuda:float16:16 cpu:int8:0
+```
+
+### Suivi et contrôle des traitements
+
+- **Progression persistée** (migration 13, `jobs.progress_detail_json`) : étape (audio, modèle,
+  transcription), piste en cours, position par piste, périphérique **réellement** utilisé, raison
+  d'un repli, audio traité, temps écoulé, vitesse et temps restant. Vitesse et temps restant ne
+  sont publiés qu'après 60 s d'audio et 10 s de calcul (avant, la mesure serait trompeuse). La
+  page relit cet état après un rechargement : rien n'est calculé dans le navigateur.
+- **Centre des traitements** (`GET /api/jobs`) : en cours, en attente, terminés, échoués,
+  annulés, interrompus, tous enregistrements confondus.
+- **Annuler** (`POST /api/jobs/:id/cancel`) arrête réellement le worker (processus tué) ; le
+  point de contrôle est conservé.
+- **Relancer** (`POST /api/jobs/:id/retry`) un traitement échoué, annulé ou interrompu : nouveau
+  traitement, reprise au point de contrôle, l'ancien reste dans l'historique. Réservé aux
+  traitements sûrs (transcription, détection de contenu) ; l'analyse Claude (payante) se relance
+  uniquement depuis son écran, avec son budget.
+- **Transcrire seulement certaines pistes** (`audioIndexes` dans `POST /api/recordings/:id/transcriptions`) :
+  les transcriptions valides des autres pistes ne sont pas touchées.

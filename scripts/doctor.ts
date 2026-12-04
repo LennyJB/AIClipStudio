@@ -12,7 +12,21 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { mkdir } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { WhisperWorker, WORKER_SCRIPT } from '@acs/transcription';
+import { explainCudaFailure, WhisperWorker, WORKER_SCRIPT } from '@acs/transcription';
+
+/** Sortie de `worker.py --diagnose` (voir packages/transcription/python/worker.py). */
+interface WorkerDiagnosis {
+  python: string;
+  executable: string;
+  inVenv: boolean;
+  platform: string;
+  fasterWhisper: string;
+  ctranslate2: string;
+  cudaDeviceCount: number;
+  cudaComputeTypes: string[];
+  libraries: Record<string, string | null>;
+  missingLibraries: string[];
+}
 import { isLoopbackHost, loadConfig, loadEnvFile, ROOT_DIR } from '../services/api/src/config';
 
 const { values: cli } = parseArgs({
@@ -208,11 +222,16 @@ async function main() {
       false,
     );
   } else {
-    const py = await tryRun(config.tools.python, [
-      '-c',
-      'import sys, faster_whisper, ctranslate2; print(sys.version.split()[0], faster_whisper.__version__, ctranslate2.__version__, ctranslate2.get_cuda_device_count())',
-    ]);
-    if (!py.ok) {
+    // Diagnostic du worker lui-même : MÊME interpréteur, MÊMES dossiers de DLL que la
+    // transcription réelle (aucun modèle chargé).
+    const py = await tryRun(config.tools.python, [WORKER_SCRIPT, '--diagnose'], 60_000);
+    let diag: WorkerDiagnosis | null;
+    try {
+      diag = py.ok ? (JSON.parse(py.out.split('\n').pop() ?? '') as WorkerDiagnosis) : null;
+    } catch {
+      diag = null;
+    }
+    if (!diag) {
       add(
         'Faster-Whisper',
         'warn',
@@ -220,21 +239,42 @@ async function main() {
         false,
       );
     } else {
-      const [pyV, fwV, ct2V, cuda] = py.out.split(/\s+/);
-      add('Python (venv)', 'ok', `Python ${pyV}`, false);
-      add('Faster-Whisper', 'ok', `faster-whisper ${fwV}, CTranslate2 ${ct2V}`, false);
-      const gpus = Number(cuda);
+      add(
+        'Python (venv)',
+        diag.inVenv ? 'ok' : 'warn',
+        `Python ${diag.python} — ${diag.executable}${diag.inVenv ? '' : ' (HORS venv : PYTHON_PATH ?)'}`,
+        false,
+      );
+      add(
+        'Faster-Whisper',
+        'ok',
+        `faster-whisper ${diag.fasterWhisper}, CTranslate2 ${diag.ctranslate2}`,
+        false,
+      );
+      const gpus = diag.cudaDeviceCount;
       const wantsCuda = config.whisper.device === 'cuda';
       add(
         'CUDA (CTranslate2)',
         gpus > 0 ? 'ok' : wantsCuda ? 'warn' : 'ok',
         gpus > 0
-          ? `${gpus} GPU détecté(s)`
+          ? `${gpus} GPU vu(s) ; types de calcul CUDA : ${diag.cudaComputeTypes.join(', ') || 'aucun'}`
           : wantsCuda
             ? 'aucun GPU visible alors que WHISPER_DEVICE=cuda'
             : 'mode CPU',
         false,
       );
+      if (gpus > 0 && diag.platform === 'win32') {
+        // Cause la plus fréquente d'un repli CPU : GPU visible, bibliothèques NVIDIA absentes.
+        add(
+          'Bibliothèques NVIDIA',
+          diag.missingLibraries.length ? 'warn' : 'ok',
+          diag.missingLibraries.length
+            ? `manquantes : ${diag.missingLibraries.join(', ')} — le GPU est détecté mais INUTILISABLE (repli CPU). ` +
+                explainCudaFailure(`${diag.missingLibraries[0]} is not found`).fix
+            : `présentes (${Object.keys(diag.libraries).join(', ')})`,
+          false,
+        );
+      }
     }
   }
 
@@ -425,14 +465,16 @@ async function gpuInferenceTest(config: ReturnType<typeof loadConfig>) {
       'Inférence GPU',
       r.device === 'cuda' ? 'ok' : 'fail',
       r.device === 'cuda'
-        ? `réussie sur CUDA (${model}, ${r.computeType}, ${r.elapsedMs} ms pour 3 s, chargement ${worker.ready?.loadMs} ms)`
+        ? `réussie sur CUDA (${model}, ${r.computeType}, ${r.elapsedMs} ms pour 3 s, chargement ${worker.ready?.loadMs} ms, inférence de contrôle ${worker.ready?.verified ? 'réussie' : 'non effectuée'})`
         : `le calcul a tourné sur ${r.device}`,
     );
   } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    const why = explainCudaFailure(raw);
     add(
       'Inférence GPU',
       'fail',
-      `échec CUDA : ${err instanceof Error ? err.message : String(err)}`,
+      `échec CUDA : ${raw} — ${why.summary}${why.fix ? ` Correction : ${why.fix}` : ''}`,
     );
   } finally {
     await worker?.close();

@@ -9,6 +9,7 @@ import { formatDuration } from '../../format';
 import { ClipEditor } from './ClipEditor';
 import { SLOW_SOURCE_MS } from '../source-location';
 import { ExportAudioPanel } from './ExportAudioPanel';
+import { RawExport } from './RawExport';
 import { DECISION_LABELS, errorMessage, RENDER_STATUS_LABELS } from './messages';
 
 export function ClipsPanel({
@@ -148,6 +149,7 @@ export function ClipsPanel({
                     </button>
                   )
                 )}
+                {!i.readOnly && <RawExport proposalId={i.proposal.id} />}
                 {pid && open === pid && (
                   <ClipEditor
                     key={pid}
