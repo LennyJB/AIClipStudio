@@ -8,6 +8,7 @@ import { clipsApi, type ClipListItem } from '../../api';
 import { formatDuration } from '../../format';
 import { ClipEditor } from './ClipEditor';
 import { ExportAudioPanel } from './ExportAudioPanel';
+import { RawExport } from './RawExport';
 import { DECISION_LABELS, errorMessage, RENDER_STATUS_LABELS } from './messages';
 
 export function ClipsPanel({ recordingId }: { recordingId: string }) {
@@ -119,6 +120,7 @@ export function ClipsPanel({ recordingId }: { recordingId: string }) {
                     </button>
                   )
                 )}
+                {!i.readOnly && <RawExport proposalId={i.proposal.id} />}
                 {pid && open === pid && (
                   <ClipEditor
                     key={pid}

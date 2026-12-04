@@ -819,6 +819,7 @@ export class DerivativeService {
       | 'render_clip'
       | 'detect_content_types'
       | 'analyze_style_reference'
+      | 'export_raw_clip'
     >,
     JobHandler
   > {

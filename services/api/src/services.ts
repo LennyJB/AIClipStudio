@@ -15,6 +15,7 @@ import { ClipProjectService } from './clips/service';
 import { RenderService } from './clips/render-service';
 import { ContentTypeService } from './content/service';
 import { StyleService } from './style/service';
+import { RawExportService } from './clips/raw-export';
 
 export interface Services {
   runner: JobRunner;
@@ -34,6 +35,8 @@ export interface Services {
   contentTypes: ContentTypeService;
   /** Apprentissage du style de montage (étape 10). */
   style: StyleService;
+  /** Export brut (MP4 au format d'origine, vidéo copiée, son mixé). */
+  rawExports: RawExportService;
 }
 
 export interface ServiceOptions {
@@ -65,6 +68,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
   const exportAudio = new ExportAudioService(ctx);
   const clips = new ClipProjectService(ctx, review, analysis, exportAudio);
   const assets = new AssetService(ctx);
+  const rawExports = new RawExportService(ctx, () => runner, clips.guard, exportAudio);
   clips.edits.assetGuard = (d) => assets.assertReferencable(d);
   const style = new StyleService(
     ctx,
@@ -91,6 +95,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
       ...renders.handlers(),
       ...contentTypes.handlers(),
       ...style.handlers(),
+      ...rawExports.handlers(),
     },
     {
       onSucceeded: async () => {
@@ -115,6 +120,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
     assets,
     contentTypes,
     style,
+    rawExports,
   };
 }
 

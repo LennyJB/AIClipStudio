@@ -31,6 +31,7 @@ export type JobType =
   | 'thumbnail_sprite'
   | 'detect_content_types'
   | 'analyze_style_reference';
+  | 'export_raw_clip';
 
 /**
  * File d'exécution :
