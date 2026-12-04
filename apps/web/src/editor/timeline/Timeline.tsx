@@ -274,6 +274,18 @@ export function Timeline({
             data-testid="ruler"
             onPointerDown={(e) => start(e, { kind: 'scrub' })}
           >
+            {/* Poignée de la tête de lecture, DANS la règle : se saisit et se fait glisser. */}
+            <div
+              className="tl-playhead-handle"
+              style={{ left: msToPx(playhead, pxPerSec) }}
+              data-testid="tl-playhead-handle"
+              role="slider"
+              aria-label="Tête de lecture"
+              aria-valuemin={0}
+              aria-valuemax={Math.round(total)}
+              aria-valuenow={Math.round(playhead)}
+              onPointerDown={(e) => start(e, { kind: 'scrub' })}
+            />
             {Array.from({ length: Math.ceil(total / 1000) + 1 }, (_, s) => (
               <span key={s} className="tl-tick" style={{ left: msToPx(s * 1000, pxPerSec) }}>
                 {s % 5 === 0 ? `${s}s` : ''}
@@ -590,18 +602,6 @@ export function Timeline({
             className="tl-playhead"
             style={{ left: msToPx(playhead, pxPerSec) }}
             data-testid="tl-playhead"
-          />
-          {/* Poignée de la tête de lecture : se saisit et se fait glisser (avec aimantation). */}
-          <div
-            className="tl-playhead-handle"
-            style={{ left: msToPx(playhead, pxPerSec) }}
-            data-testid="tl-playhead-handle"
-            role="slider"
-            aria-label="Tête de lecture"
-            aria-valuemin={0}
-            aria-valuemax={Math.round(total)}
-            aria-valuenow={Math.round(playhead)}
-            onPointerDown={(e) => start(e, { kind: 'scrub' })}
           />
           {snapAt !== null && (
             <div className="tl-snap" style={{ left: msToPx(snapAt, pxPerSec) }} />
