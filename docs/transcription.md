@@ -272,7 +272,7 @@ Relancer le banc d'essai :
 
 ### Suivi et contrôle des traitements
 
-- **Progression persistée** (migration 12, `jobs.progress_detail_json`) : étape (audio, modèle,
+- **Progression persistée** (migration 13, `jobs.progress_detail_json`) : étape (audio, modèle,
   transcription), piste en cours, position par piste, périphérique **réellement** utilisé, raison
   d'un repli, audio traité, temps écoulé, vitesse et temps restant. Vitesse et temps restant ne
   sont publiés qu'après 60 s d'audio et 10 s de calcul (avant, la mesure serait trompeuse). La

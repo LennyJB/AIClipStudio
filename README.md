@@ -25,6 +25,7 @@ commencée. Voir la [feuille de route](#feuille-de-route).
 - [Importer un enregistrement](#importer-un-enregistrement)
 - [Transcription](#transcription)
 - [Types de contenu](#types-de-contenu-étape-9)
+- [Style de montage](#style-de-montage-étape-10)
 - [Éditeur vidéo et bibliothèque de médias](#éditeur-vidéo-et-bibliothèque-de-médias-étape-7)
 - [Architecture](#architecture)
 - [Sécurité](#sécurité)
@@ -361,6 +362,34 @@ confiance, et résume un stream varié comme **Mixte**.
 
 Guide : [`docs/types-de-contenu.md`](docs/types-de-contenu.md).
 
+## Style de montage (étape 10)
+
+Le panneau **Style de montage** de la page d'accueil apprend comment vous voulez monter vos clips.
+L'apprentissage est entièrement **local** : aucune vidéo n'est envoyée et aucun appel payant n'est
+fait.
+
+**Trois sources :**
+
+- **Vidéos montées de référence**, même d'autres créateurs : rythme, durée des plans, fondus au
+  noir, arrêts sur image, sonie, silences.
+- **Paires brut + montage** : en plus, alignement sonore des plans sur le brut, pour retrouver les
+  coupes éditoriales et la part conservée.
+- **Vos décisions dans l'éditeur** : sous-titres, facecam, zooms, effets, sonie.
+
+Ce qu'une vidéo ne permet pas de mesurer (sous-titres, facecam, zooms, effets, musique) est
+indiqué comme tel. Ces caractéristiques s'apprennent de vos montages ou se règlent à la main.
+
+**Profils :**
+
+- six profils sont fournis (Gaming, Just Chatting, Réaction, Podcast, IRL, Mixte), et vous pouvez
+  en créer d'autres ;
+- apprendre crée un **brouillon**, utilisé seulement après votre **validation** ;
+- une version validée n'est jamais modifiée.
+
+Chaque nouveau clip reçoit le profil validé du **format de son passage**, grâce à la segmentation
+de l'étape 9. Sans profil validé, rien ne change. Guide :
+[`docs/style-de-montage.md`](docs/style-de-montage.md).
+
 ## Analyse éditoriale (étape 4)
 
 Repère les moments candidats à partir de **signaux locaux factuels** (échanges micro ↔ Discord,
@@ -420,6 +449,34 @@ npm run doctor -- --render                                           # filtres, 
 Dans l'interface, la section **Clips** (sous « Revue des propositions ») permet les mêmes
 opérations sans ligne de commande : audio exporté, cadrage, sous-titres, effets, durée, aperçu et
 export. Guide : [`docs/rendu-clips.md`](docs/rendu-clips.md).
+
+## Export brut (MP4 au format d'origine)
+
+Pour monter soi-même ailleurs : le panneau **Clips** propose, pour chaque proposition acceptée,
+**« Exporter le MP4 brut »**. On peut ajouter une marge avant et après, jusqu'à 60 s de chaque
+côté.
+
+**Ce que contient le fichier :**
+
+- **la vidéo de l'original copiée sans ré-encodage** : même format (16:9), même résolution, même
+  qualité, sans recadrage ni sous-titres incrustés ;
+- **une seule piste son**, mixée à partir des pistes autorisées à l'export. Les règles de
+  consentement sont les mêmes que pour le rendu : jamais de voix Discord sans accord, et un refus
+  explicite si aucune piste n'est autorisée.
+
+**Copie directe et image clé.** La coupe commence forcément sur une image clé. Le fichier démarre
+donc un peu avant le début demandé (souvent 1 à 2 s, parfois plus avec un MKV). Le décalage réel
+est indiqué. Le son et l'image restent synchronisés, ce que vérifient les tests sur des sources
+MKV, MP4 et MPEG-TS.
+
+**Où le trouver :** le fichier est écrit dans `storage/exports/brut/` et téléchargeable depuis
+l'interface. L'original n'est jamais modifié.
+
+| Méthode | Route                            | Rôle                                                                    |
+| ------- | -------------------------------- | ----------------------------------------------------------------------- |
+| POST    | `/api/proposals/:id/raw-export`  | Export `{ marginBeforeMs?, marginAfterMs? }` (202, ou 200 si réutilisé) |
+| GET     | `/api/proposals/:id/raw-exports` | Exports d'une proposition (état, bornes réelles, fichier)               |
+| GET     | `/api/raw-exports/:id/download`  | Téléchargement du MP4                                                   |
 
 ## Éditeur vidéo et bibliothèque de médias (étape 7)
 

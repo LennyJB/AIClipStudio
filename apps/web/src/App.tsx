@@ -4,6 +4,7 @@ import { JobsCenter } from './components/JobsCenter';
 import { Recordings } from './components/Recordings';
 import { EditorPage } from './editor/EditorPage';
 import { LibraryPanel } from './library/LibraryPanel';
+import { StylePanel } from './style/StylePanel';
 
 /** Route de l'éditeur : `#/editeur/<projet>` (aucun routeur : un seul écran supplémentaire). */
 export function editorRoute(hash: string): string | null {
@@ -77,6 +78,7 @@ function Home() {
       <JobsCenter />
       <Recordings />
       <LibraryPanel />
+      <StylePanel />
     </main>
   );
 }

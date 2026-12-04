@@ -42,9 +42,18 @@ export function runProcess(command: string, args: readonly string[], opts: RunOp
     let stderr = '';
     let aborted = false;
 
+    let settled = false;
+    const finish = (exitCode: number | null) => {
+      if (settled) return;
+      settled = true;
+      opts.signal?.removeEventListener('abort', onAbort);
+      if (pending && opts.onStdoutLine) opts.onStdoutLine(pending);
+      resolve({ exitCode, stdout, stderrTail: stderr.trim(), aborted });
+    };
+
     const onAbort = () => {
       aborted = true;
-      child.kill('SIGTERM');
+      killTree(child.pid, () => child.kill('SIGTERM'));
     };
     opts.signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -67,11 +76,39 @@ export function runProcess(command: string, args: readonly string[], opts: RunOp
       opts.signal?.removeEventListener('abort', onAbort);
       reject(err);
     });
-    child.on('close', (exitCode) => {
-      opts.signal?.removeEventListener('abort', onAbort);
-      if (pending && opts.onStdoutLine) opts.onStdoutLine(pending);
-      resolve({ exitCode, stdout, stderrTail: stderr.trim(), aborted });
+    child.on('close', (exitCode) => finish(exitCode));
+    // Interrompu : un sous-processus (ex. lanceur intermédiaire sous Windows) peut garder les
+    // tubes ouverts après la fin du processus lancé ; « close » n'arriverait alors jamais.
+    child.on('exit', (exitCode) => {
+      if (!aborted) return;
+      setTimeout(() => {
+        if (settled) return;
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(exitCode);
+      }, 2000).unref();
     });
+  });
+}
+
+/**
+ * Arrête un processus ET ses descendants. Sous Windows, `kill` ne termine que le processus lancé
+ * (un lanceur intermédiaire, comme les raccourcis de Chocolatey, laisserait FFmpeg tourner) :
+ * `taskkill /T /F` termine l'arbre. Ailleurs, ou en cas d'échec, repli sur `fallback`.
+ */
+function killTree(pid: number | undefined, fallback: () => void) {
+  if (process.platform !== 'win32' || pid === undefined) {
+    fallback();
+    return;
+  }
+  const k = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+    shell: false,
+    windowsHide: true,
+    stdio: 'ignore',
+  });
+  k.on('error', fallback);
+  k.on('exit', (code) => {
+    if (code !== 0) fallback();
   });
 }
 
