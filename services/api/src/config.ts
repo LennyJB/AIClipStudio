@@ -51,6 +51,24 @@ const bool = (def: boolean) =>
     .default(def ? 'true' : 'false')
     .transform((v) => v === 'true' || v === '1');
 
+/** Commande en JSON (`["node","fake.mjs"]`), facultative : réservé aux tests. */
+const jsonCommand = () =>
+  z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .transform((v, ctx) => {
+        try {
+          return JSON.parse(v) as unknown;
+        } catch {
+          ctx.addIssue({ code: 'custom', message: 'JSON invalide' });
+          return z.NEVER;
+        }
+      })
+      .pipe(z.array(z.string().min(1)).min(1))
+      .optional(),
+  );
+
 export const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   ANTHROPIC_API_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
@@ -110,21 +128,7 @@ export const EnvSchema = z.object({
   WHISPER_BOUNDARY_TOLERANCE_MS: z.coerce.number().int().min(0).max(10_000).default(1_000),
   WHISPER_MODEL_DIR: z.string().min(1).default('./storage/models'),
   /** Avancé (tests) : commande du worker en JSON, ex. ["node","fake.mjs"]. Vide = Python + worker.py. */
-  WHISPER_WORKER_COMMAND: z.preprocess(
-    emptyToUndefined,
-    z
-      .string()
-      .transform((v, ctx) => {
-        try {
-          return JSON.parse(v) as unknown;
-        } catch {
-          ctx.addIssue({ code: 'custom', message: 'JSON invalide' });
-          return z.NEVER;
-        }
-      })
-      .pipe(z.array(z.string().min(1)).min(1))
-      .optional(),
-  ),
+  WHISPER_WORKER_COMMAND: jsonCommand(),
   /** Rôle des pistes audio OBS dans l'ordre du fichier (utilisé si les pistes ne sont pas nommées). */
   AUDIO_TRACK_ROLES: z
     .string()
@@ -233,6 +237,18 @@ export const EnvSchema = z.object({
   ANALYSIS_FRAME_WIDTH: z.coerce.number().int().min(256).max(2_048).default(1_024),
   /** Fichier des pseudonymes (contient des noms réels : hors dépôt). */
   ANALYSIS_PRIVACY_FILE: z.string().min(1).default('./storage/config/privacy.json'),
+  /**
+   * Reconnaissance d'image LOCALE (types de contenu, détecteur v3) : dossier du modèle CLIP
+   * (téléchargé une fois, sur demande du créateur), intervalle entre deux images analysées.
+   */
+  CONTENT_VISION_MODEL_DIR: z.string().min(1).default('./storage/models/clip-vit-base-patch32'),
+  CONTENT_VISION_INTERVAL_SEC: z.coerce.number().int().min(2).max(300).default(20),
+  /** Adresse de téléchargement du modèle (miroir de Hugging Face ; serveur local en test). */
+  CONTENT_VISION_DOWNLOAD_BASE_URL: z
+    .url({ protocol: /^https?$/u })
+    .default('https://huggingface.co'),
+  /** Avancé (tests) : commande du worker de reconnaissance d'image en JSON. */
+  CONTENT_VISION_WORKER_COMMAND: jsonCommand(),
 });
 
 export interface AppConfig {
@@ -313,6 +329,14 @@ export interface AppConfig {
     privacyFile: string;
     /** Contenu préparé et aperçus (hors processing/ : jamais supprimé par le nettoyage du cache). */
     outputDir: string;
+  };
+  /** Reconnaissance d'image locale (CLIP) pour la détection des types de contenu. */
+  vision: {
+    modelDir: string;
+    intervalSec: number;
+    downloadBaseUrl: string;
+    /** Commande du worker (null = Python du venv + vision.py). */
+    workerCommand: string[] | null;
   };
 }
 
@@ -431,6 +455,12 @@ export function loadConfig(env: NodeJS.ProcessEnv, rootDir: string = ROOT_DIR): 
       frameWidth: e.ANALYSIS_FRAME_WIDTH,
       privacyFile: resolve(e.ANALYSIS_PRIVACY_FILE),
       outputDir: path.join(storage, 'analysis'),
+    },
+    vision: {
+      modelDir: resolve(e.CONTENT_VISION_MODEL_DIR),
+      intervalSec: e.CONTENT_VISION_INTERVAL_SEC,
+      downloadBaseUrl: e.CONTENT_VISION_DOWNLOAD_BASE_URL.replace(/\/+$/u, ''),
+      workerCommand: e.CONTENT_VISION_WORKER_COMMAND ?? null,
     },
   };
 }

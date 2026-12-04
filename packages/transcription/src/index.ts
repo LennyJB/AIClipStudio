@@ -19,3 +19,8 @@ export * from './worker-client';
 export const WORKER_SCRIPT = path.resolve(
   fileURLToPath(new URL('../python/worker.py', import.meta.url)),
 );
+
+/** Chemin du script Python de reconnaissance d'image (CLIP local, détection des types de contenu). */
+export const VISION_SCRIPT = path.resolve(
+  fileURLToPath(new URL('../python/vision.py', import.meta.url)),
+);

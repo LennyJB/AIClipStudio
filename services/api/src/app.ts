@@ -1,3 +1,4 @@
+import type { VisionModelManifest } from './vision/model';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { EditorialModel } from '@acs/editorial';
 import { isAppError, type AppErrorCode } from '@acs/shared';
@@ -8,6 +9,7 @@ import { registerAnalysisRoutes } from './routes/analysis';
 import { registerAssetRoutes } from './routes/assets';
 import { registerClipRoutes } from './routes/clips';
 import { registerContentTypeRoutes } from './routes/content-types';
+import { registerVisionRoutes } from './routes/vision';
 import { registerStyleRoutes } from './routes/style';
 import { registerRawExportRoutes } from './routes/raw-export';
 import { registerEditorMediaRoutes } from './routes/editor-media';
@@ -25,6 +27,8 @@ export interface AppDeps {
   model?: EditorialModel | null;
   /** Sélecteur de fichiers injecté (tests). Absent : fenêtre native de Windows. */
   filePicker?: FilePicker;
+  /** Modèle de reconnaissance d'image injecté (tests : faux fichiers servis localement). */
+  visionManifest?: VisionModelManifest;
 }
 
 const APP_VERSION = '0.4.0';
@@ -85,7 +89,7 @@ const STATUS_BY_CODE: Partial<Record<AppErrorCode, number>> = {
   INTERNAL: 500,
 };
 
-export function buildApp({ config, db, model, filePicker }: AppDeps): {
+export function buildApp({ config, db, model, filePicker, visionManifest }: AppDeps): {
   app: FastifyInstance;
   services: Services;
 } {
@@ -94,6 +98,7 @@ export function buildApp({ config, db, model, filePicker }: AppDeps): {
   const services = createServices(ctx, {
     ...(model === undefined ? {} : { model }),
     ...(filePicker ? { filePicker } : {}),
+    ...(visionManifest ? { visionManifest } : {}),
   });
   recoverServices(services);
 
@@ -144,6 +149,7 @@ export function buildApp({ config, db, model, filePicker }: AppDeps): {
   registerEditorMediaRoutes(app, services);
   registerAssetRoutes(app, services);
   registerContentTypeRoutes(app, services);
+  registerVisionRoutes(app, services);
   registerStyleRoutes(app, services);
   registerRawExportRoutes(app, services);
   app.addHook('onClose', async () => {

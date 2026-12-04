@@ -9,6 +9,7 @@ import {
   type SegmentContentType,
 } from '../api';
 import { formatSourceMs, JOB_STATUS_LABELS } from '../format';
+import { VisionModelCard } from './VisionModelCard';
 
 export const CONTENT_TYPE_LABELS: Record<SegmentContentType, string> = {
   gaming: 'Gaming',
@@ -27,6 +28,7 @@ const BASIS_LABELS: Record<string, string> = {
   transcription: 'transcription',
   structure_audio: 'répartition des voix',
   visuel: 'activité de l’image',
+  image: 'reconnaissance d’image',
 };
 
 /** « 1:02:03 », « 12:30 » ou « 45 » (secondes) → millisecondes ; null si invalide. */
@@ -162,9 +164,9 @@ export function ContentTypesPanel({ recording, pollMs = 1000 }: Props) {
     <section className="card" aria-label="Types de contenu" data-testid="content-types">
       <h2>Types de contenu</h2>
       <p className="muted small">
-        Détection locale (aucun service externe) : transcription, répartition des voix et activité
-        de l’image. Elle peut ne pas conclure ; vos corrections l’emportent toujours et orientent
-        l’analyse éditoriale.
+        Détection locale (aucun service externe) : transcription, répartition des voix, activité de
+        l’image et, si vous l’installez, reconnaissance d’image. Elle peut ne pas conclure ; vos
+        corrections l’emportent toujours et orientent l’analyse éditoriale.
       </p>
       {error && <p className="error">{error}</p>}
 
@@ -320,6 +322,7 @@ export function ContentTypesPanel({ recording, pollMs = 1000 }: Props) {
           )}
         </p>
       )}
+      <VisionModelCard pollMs={pollMs} onChange={() => void reload().catch(fail)} />
     </section>
   );
 }

@@ -2,8 +2,9 @@
  * Types de contenu et segmentation temporelle (étape 9).
  *
  *  - détection AUTOMATIQUE, locale (job `detect_content_types`, voie « analysis ») : réutilise
- *    le matériel de l'analyse locale (segments transcrits, signaux, profil de jeu) et mesure
- *    l'activité de l'image avec FFmpeg. Aucun appel à Claude API, aucun service externe ;
+ *    le matériel de l'analyse locale (segments transcrits, signaux, profil de jeu), mesure
+ *    l'activité de l'image avec FFmpeg et, si le créateur a installé le modèle, RECONNAÎT
+ *    l'image (CLIP local, détecteur v3). Aucun appel à Claude API, aucun service externe ;
  *  - CORRECTION par le créateur : segmentation complète qui remplace la détection (confiance 1),
  *    ou retour explicite à la détection automatique. Journal en ajout seul, idempotent ;
  *  - la segmentation effective est lue par l'analyse éditoriale (`ContentRepository.effective`).
@@ -16,6 +17,7 @@ import {
   normalizeManualSegments,
   stableHash,
   summarizeContent,
+  type ImageSample,
   type VisualSample,
 } from '@acs/editorial';
 import { scanVisualActivity } from '@acs/media';
@@ -25,6 +27,7 @@ import type { AppContext } from '../context';
 import type { DerivativeService } from '../derivatives/service';
 import type { JobHandler, JobHandlerContext, JobRunner } from '../jobs/runner';
 import { JobRepository, RecordingRepository, type JobDto } from '../recordings/repository';
+import type { VisionModelService } from '../vision/service';
 import { contentDetectionKey } from './key';
 import {
   ContentRepository,
@@ -86,6 +89,7 @@ export class ContentTypeService {
     private readonly runnerRef: () => JobRunner,
     private readonly analysis: AnalysisService,
     private readonly derivatives: DerivativeService,
+    private readonly vision: VisionModelService,
   ) {
     this.repo = new ContentRepository(ctx.db);
     this.recordings = new RecordingRepository(ctx.db);
@@ -109,15 +113,18 @@ export class ContentTypeService {
   private async detectionKey(recordingId: string) {
     const inp = await this.analysis.inputs(recordingId);
     const profiles = await loadContentProfiles(this.ctx.config.paths.profiles);
+    const hasVideo = Boolean(inp.rec.video?.width);
+    const vision = hasVideo ? await this.vision.identity() : null;
     const key = contentDetectionKey({
       fingerprint: this.recordings.getSource(recordingId)?.fingerprint,
       transcriptions: inp.transcriptions,
       audioTracks: inp.rec.audioTracks,
       game: inp.game,
       contentProfiles: profiles,
-      hasVideo: Boolean(inp.rec.video?.width),
+      hasVideo,
+      vision,
     });
-    return { key, inp, profiles };
+    return { key, inp, profiles, vision };
   }
 
   private durationMs(recordingId: string): number | null {
@@ -188,9 +195,10 @@ export class ContentTypeService {
 
   private async runJob(job: JobDto, { signal, reportProgress }: JobHandlerContext) {
     const { recordingId, force } = JobParams.parse(job.params);
-    const { key, inp, profiles } = await this.detectionKey(recordingId);
+    const { key, inp, profiles, vision } = await this.detectionKey(recordingId);
     const latest = this.repo.latestDetection(recordingId);
     if (!force && latest?.inputKey === key) return { detectionId: latest.id, reused: true };
+    const durationMs = Math.round((inp.rec.durationSec ?? 0) * 1000);
 
     // 1. Matériel de l'analyse locale (mêmes segments, mêmes signaux).
     const c = await this.analysis.buildContext(inp);
@@ -212,9 +220,35 @@ export class ContentTypeService {
         this.ctx.log.warn({ recordingId }, visualIssue);
       }
     }
-    reportProgress(0.9);
+    reportProgress(0.35);
 
-    // 3. Détection (pure) et enregistrement.
+    // 3. Reconnaissance d'image locale (CLIP), seulement si le créateur a installé le modèle.
+    let image: ImageSample[] | null = null;
+    let imageIssue: string | null = null;
+    if (inp.rec.video?.width && vision) {
+      const { sourcePath, fp } = this.derivatives.sourceInfo(recordingId);
+      await this.derivatives.assertSourceUnchanged(sourcePath, fp);
+      try {
+        const r = await this.vision.classify(sourcePath, durationMs, {
+          signal,
+          onProgress: (p) => reportProgress(0.35 + 0.6 * p),
+        });
+        image = r.samples;
+        this.ctx.log.info(
+          { recordingId, frames: r.samples.length, provider: r.provider },
+          'Reconnaissance d’image terminée',
+        );
+      } catch (err) {
+        if (signal.aborted || (err instanceof AppError && err.code === 'CANCELLED')) throw err;
+        imageIssue = `Reconnaissance d’image impossible sur ce fichier : ${
+          err instanceof Error ? err.message : String(err)
+        }`.slice(0, 400);
+        this.ctx.log.warn({ recordingId, err }, 'Reconnaissance d’image impossible');
+      }
+    }
+    reportProgress(0.95);
+
+    // 4. Détection (pure) et enregistrement.
     const detection = detectContentTypes({
       durationMs: c.durationMs,
       segments: c.segments,
@@ -223,7 +257,14 @@ export class ContentTypeService {
       gameTermsMeaningful:
         inp.game.id !== GENERIC_GAME_PROFILE_ID && inp.game.vocabulary.length > 0,
       visual,
+      image,
     });
+    if (inp.rec.video?.width && !vision) {
+      detection.limits.unshift(
+        'Reconnaissance d’image non installée : seuls les mots prononcés désignent un format (modèle facultatif à télécharger dans ce panneau).',
+      );
+    }
+    if (imageIssue) detection.limits.unshift(imageIssue);
     if (!inp.rec.video?.width) detection.limits.unshift('Aucune piste vidéo dans ce fichier.');
     if (visualIssue) detection.limits.unshift(visualIssue);
     const saved = this.repo.insertDetection(recordingId, key, detection);

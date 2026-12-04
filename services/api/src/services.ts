@@ -20,6 +20,8 @@ import { RecordingRemovalService } from './recordings/removal';
 import { TrackSpeechService } from './recordings/speech';
 import { StyleService } from './style/service';
 import { RawExportService } from './clips/raw-export';
+import type { VisionModelManifest } from './vision/model';
+import { VisionModelService } from './vision/service';
 
 export interface Services {
   runner: JobRunner;
@@ -49,6 +51,8 @@ export interface Services {
   style: StyleService;
   /** Export brut (MP4 au format d'origine, vidéo copiée, son mixé). */
   rawExports: RawExportService;
+  /** Reconnaissance d'image locale (modèle CLIP facultatif) pour les types de contenu. */
+  vision: VisionModelService;
 }
 
 export interface ServiceOptions {
@@ -60,6 +64,8 @@ export interface ServiceOptions {
   model?: EditorialModel | null;
   /** Sélecteur de fichiers. Par défaut : fenêtre native de Windows. Les tests en injectent un faux. */
   filePicker?: FilePicker;
+  /** Modèle de reconnaissance d'image. Par défaut : CLIP figé. Les tests servent de faux fichiers. */
+  visionManifest?: VisionModelManifest;
 }
 
 /** Assemble les services partagés par l'API et les scripts CLI. */
@@ -77,7 +83,8 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
   const derivatives = new DerivativeService(ctx, () => runner);
   const transcriptions = new TranscriptionService(ctx, () => runner, derivatives);
   const analysis = new AnalysisService(ctx, () => runner, derivatives, modelProvider);
-  const contentTypes = new ContentTypeService(ctx, () => runner, analysis, derivatives);
+  const vision = new VisionModelService(ctx, () => runner, opts.visionManifest);
+  const contentTypes = new ContentTypeService(ctx, () => runner, analysis, derivatives, vision);
   const review = new ReviewService(ctx, transcriptions, derivatives);
   const exportAudio = new ExportAudioService(ctx);
   const clips = new ClipProjectService(ctx, review, analysis, exportAudio);
@@ -112,6 +119,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
       ...style.handlers(),
       ...rawExports.handlers(),
       ...speech.handlers(),
+      ...vision.handlers(),
     },
     {
       onSucceeded: async () => {
@@ -141,6 +149,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
     speech,
     style,
     rawExports,
+    vision,
   };
 }
 

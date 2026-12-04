@@ -847,6 +847,7 @@ export class DerivativeService {
       | 'analyze_style_reference'
       | 'export_raw_clip'
       | 'measure_track_speech'
+      | 'install_vision_model'
     >,
     JobHandler
   > {

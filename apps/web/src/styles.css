@@ -955,3 +955,17 @@ ul.proposals > li {
   box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
   pointer-events: none;
 }
+/* Reconnaissance d'image facultative (panneau Types de contenu). */
+.vision-model {
+  border-top: 1px solid var(--border);
+  margin-top: 0.75rem;
+  padding-top: 0.5rem;
+}
+.vision-model h3 {
+  font-size: 1rem;
+  margin: 0.25rem 0;
+}
+.vision-model .ok {
+  color: var(--ok);
+  font-weight: 600;
+}

@@ -3,6 +3,7 @@
  * simulée), corrections du créateur, et prise en compte par l'analyse éditoriale (FAUX modèle :
  * aucun appel à Claude API).
  */
+import { createHash } from 'node:crypto';
 import {
   cpSync,
   existsSync,
@@ -34,10 +35,43 @@ import type { ContentTypesView } from './content/service';
 import { openDatabase, type Db } from './db';
 import { RecordingRepository, type JobDto, type RecordingDto } from './recordings/repository';
 import type { Services } from './services';
+import { CLIP_MODEL, type VisionModelManifest } from './vision/model';
 
 const FAKE_WORKER = fileURLToPath(
   new URL('../../../tests/helpers/fake-whisper-worker.mjs', import.meta.url),
 );
+const FAKE_VISION = fileURLToPath(
+  new URL('../../../tests/helpers/fake-vision-worker.mjs', import.meta.url),
+);
+
+/** Faux modèle CLIP « installé » : fichiers de test et marqueur, empreintes cohérentes. */
+const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+const FAKE_FILES: Record<string, Buffer> = {
+  'vision_model.onnx': Buffer.from('faux encodeur image'),
+  'text_model.onnx': Buffer.from('faux encodeur texte'),
+  'tokenizer.json': Buffer.from('{}'),
+};
+const FAKE_MANIFEST: VisionModelManifest = {
+  ...CLIP_MODEL,
+  files: CLIP_MODEL.files.map((f) => ({
+    ...f,
+    size: FAKE_FILES[f.name]!.length,
+    sha256: sha(FAKE_FILES[f.name]!),
+  })),
+};
+function installFakeModel(dir: string) {
+  mkdirSync(dir, { recursive: true });
+  for (const [name, body] of Object.entries(FAKE_FILES)) writeFileSync(path.join(dir, name), body);
+  writeFileSync(
+    path.join(dir, 'installed.json'),
+    JSON.stringify({
+      id: FAKE_MANIFEST.id,
+      revision: FAKE_MANIFEST.revision,
+      files: FAKE_MANIFEST.files.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
+      installedAt: new Date().toISOString(),
+    }),
+  );
+}
 const enabled = ffmpegAvailable();
 const S = 1000;
 
@@ -71,6 +105,8 @@ const noMoments = (req: ModelRequest) =>
     ? { kind: 'json' as const, value: { moments: [], streamSummary: 'Stream mixte.' } }
     : { kind: 'json' as const, value: { moments: [], noClipReason: 'Rien de notable.' } };
 
+let visionDir: string;
+
 async function setup(root: string = ROOT_DIR) {
   const storage = await mkdtemp(path.join(tmpdir(), 'acs-ct-'));
   mkdirSync(path.join(storage, 'config'), { recursive: true });
@@ -86,12 +122,15 @@ async function setup(root: string = ROOT_DIR) {
       FFPROBE_PATH: FFPROBE,
       WHISPER_WORKER_COMMAND: JSON.stringify([process.execPath, FAKE_WORKER]),
       ANALYSIS_PRIVACY_FILE: path.join(storage, 'config', 'privacy.json'),
+      CONTENT_VISION_MODEL_DIR: path.join(storage, 'models', 'clip'),
+      CONTENT_VISION_WORKER_COMMAND: JSON.stringify([process.execPath, FAKE_VISION]),
     },
     root,
   );
+  visionDir = config.vision.modelDir;
   db = openDatabase(':memory:');
   model = new FakeModel(noMoments);
-  ({ app, services } = buildApp({ config, db, model }));
+  ({ app, services } = buildApp({ config, db, model, visionManifest: FAKE_MANIFEST }));
 }
 
 const call = async <T>(method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) => {
@@ -201,6 +240,74 @@ describe.skipIf(!enabled)('Étape 9 : types de contenu (FFmpeg réel, aucun appe
     expect(forced.status).toBe(202);
     await services.runner.idle();
     expect((await view(rec.id)).detection!.id).toBe(v.detection!.id + 1);
+  });
+
+  it('reconnaissance d’image (modèle installé, worker simulé) : utilisée comme indice « image », détection précédente périmée, aucun appel réseau', async () => {
+    await setup();
+    const rec = await importAndTranscribe();
+    await call('POST', `/api/recordings/${rec.id}/content-types/detect`, {});
+    await services.runner.idle();
+    const before = await view(rec.id);
+    expect(before.detection!.detection.limits.join(' ')).toMatch(/non installée/u);
+    expect(before.detection!.detection.segments.some((s) => s.basis.includes('image'))).toBe(false);
+
+    // Le créateur installe le modèle : la détection faite sans lui devient obsolète.
+    installFakeModel(visionDir);
+    expect((await view(rec.id)).detection!.stale).toBe(true);
+
+    process.env.FAKE_VISION_SCENARIO = JSON.stringify({
+      everyMs: 20_000,
+      spans: [
+        {
+          untilMs: 60_000,
+          probs: {
+            gaming: 0.9,
+            just_chatting: 0.04,
+            reaction: 0.02,
+            podcast: 0.02,
+            irl: 0.01,
+            none: 0.01,
+          },
+        },
+        {
+          untilMs: 180_000,
+          probs: {
+            gaming: 0.03,
+            just_chatting: 0.9,
+            reaction: 0.03,
+            podcast: 0.02,
+            irl: 0.01,
+            none: 0.01,
+          },
+        },
+      ],
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const r = await call('POST', `/api/recordings/${rec.id}/content-types/detect`, {});
+    expect(r.status).toBe(202);
+    await services.runner.idle();
+    const v = await view(rec.id);
+    expect(v.detection).toMatchObject({ stale: false });
+    const segs = v.detection!.detection.segments;
+    expect(segs.map((s) => s.type)).toEqual(['gaming', 'just_chatting']);
+    expect(segs.every((s) => s.basis.includes('image'))).toBe(true);
+    expect(segs.every((s) => s.confidence <= 0.9)).toBe(true);
+    expect(v.detection!.detection.limits.join(' ')).not.toMatch(/non installée/u);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(model.calls).toHaveLength(0);
+  });
+
+  it('reconnaissance d’image en échec : détection faite quand même, raison annoncée', async () => {
+    await setup();
+    installFakeModel(visionDir);
+    const rec = await importAndTranscribe();
+    process.env.FAKE_VISION_SCENARIO = JSON.stringify({ fail: 'modèle illisible' });
+    await call('POST', `/api/recordings/${rec.id}/content-types/detect`, {});
+    await services.runner.idle();
+    const v = await view(rec.id);
+    expect(v.detection).not.toBeNull();
+    expect(v.detection!.detection.limits.join(' ')).toMatch(/modèle illisible/u);
+    expect(v.detection!.detection.segments.some((s) => s.basis.includes('image'))).toBe(false);
   });
 
   it('sans transcription : refus explicite (aucune conclusion inventée)', async () => {

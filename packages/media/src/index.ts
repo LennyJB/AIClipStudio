@@ -18,5 +18,6 @@ export * from './thumbnails';
 export * from './assets';
 export * from './scan';
 export * from './visual';
+export * from './vision-frames';
 export * from './style-scan';
 export * from './raw-export';

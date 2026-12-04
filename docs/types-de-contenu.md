@@ -8,41 +8,71 @@ un enregistrement varié.
 
 ## Ce qui est détecté, et comment
 
-La détection (`packages/editorial/src/content/detect.ts`) est une fonction pure, locale et
-déterministe. Elle n'appelle ni Claude API ni aucun service externe. Elle observe trois familles
-d'indices par blocs de 60 s, qui n'ont **pas le même rôle** :
+La détection (`packages/editorial/src/content/detect.ts`, version `content-v3`) est une fonction
+pure, locale et déterministe. Elle n'appelle ni Claude API ni aucun service externe. Elle observe
+plusieurs indices par blocs de 60 s, qui n'ont **pas le même rôle** :
 
-- **seuls les mots prononcés désignent un format** (indices spécifiques) : expressions
-  caractéristiques du profil de contenu et, pour le gaming, termes d'un profil de jeu spécifique ;
-- **la structure audio et l'image ne font que corroborer ou contredire** ces indices : elles ne
-  peuvent jamais, seules, faire conclure à un format.
+- **désignent un format** (indices spécifiques) : les **mots prononcés** (expressions
+  caractéristiques du profil de contenu et, pour le gaming, termes d'un profil de jeu
+  spécifique) et, si le créateur l'a installée, la **reconnaissance d'image** ;
+- **corroborent ou contredisent seulement** : la structure audio et l'activité de l'image. Elles
+  ne peuvent jamais, seules, faire conclure à un format.
 
-| Indice            | Source                                                                    | Ce qu'il permet                                             |
-| ----------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| Transcription     | expressions caractéristiques (`profiles/content/*.json`), termes du jeu   | « merci pour le sub », « je mets pause », « notre invité »… |
-| Structure audio   | part de parole du micro et de Discord, équilibre entre voix               | voix seule (Just Chatting) ou échange équilibré (podcast)   |
-| Activité visuelle | différence moyenne entre images clés, mesurée par FFmpeg (`scdet`, 64×36) | image fixe (webcam, plateau) ou animée (jeu, vidéo, rue)    |
+| Indice                               | Source                                                                    | Ce qu'il permet                                             |
+| ------------------------------------ | ------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Transcription                        | expressions caractéristiques (`profiles/content/*.json`), termes du jeu   | « merci pour le sub », « je mets pause », « notre invité »… |
+| Reconnaissance d'image (facultative) | modèle CLIP local, une image toutes les 20 s (voir ci-dessous)            | jeu, webcam, vidéo regardée, plateau avec micros, rue       |
+| Structure audio                      | part de parole du micro et de Discord, équilibre entre voix               | voix seule (Just Chatting) ou échange équilibré (podcast)   |
+| Activité visuelle                    | différence moyenne entre images clés, mesurée par FFmpeg (`scdet`, 64×36) | image fixe (webcam, plateau) ou animée (jeu, vidéo, rue)    |
+
+### Reconnaissance d'image (facultative, locale)
+
+Le panneau **Types de contenu** propose de télécharger le modèle **CLIP ViT-B/32** (OpenAI,
+licence MIT, export ONNX), environ **608 Mo**, une seule fois :
+
+- rien n'est téléchargé sans la case « J'accepte de télécharger 608 Mo » cochée **puis** le
+  bouton ; le serveur refuse une demande qui ne porte pas la taille exacte ;
+- révision figée sur Hugging Face, taille et **SHA-256** de chaque fichier vérifiées ; un fichier
+  différent est refusé et rien de partiel n'est conservé (`.part` effacé) ;
+- le modèle s'exécute sur le processeur de cet ordinateur (ONNX Runtime, déjà installé avec
+  Faster-Whisper : aucune bibliothèque de plus). **Aucune image n'est envoyée.**
+- « Supprimer le modèle… » retire ses fichiers (`storage/models/clip-vit-base-patch32/`).
+
+Pendant la détection, FFmpeg lit l'original en lecture seule, ne décode que les images clés et en
+garde une toutes les `CONTENT_VISION_INTERVAL_SEC` secondes (20 par défaut), **entière** et
+réduite dans 224×224 (bandes noires : une facecam ou un chat dans un coin restent visibles).
+Aucune image n'est écrite sur le disque. Chaque image est comparée à des descriptions (« a
+screenshot of a video game », « a close-up webcam view of a person talking », « a web browser
+showing a video being watched »…, dans `services/api/src/vision/model.ts`) ; la probabilité
+moyenne de chaque format sur le bloc devient un indice :
+
+- en dessous de 0,25 elle ne dit rien ; à partir de 0,65 elle est pleinement convaincante ;
+- il faut au moins deux images reconnues dans le bloc ;
+- un écran noir ou d'attente (« starting soon ») n'est attribué à aucun format.
+
+Installer le modèle rend obsolètes les détections faites sans lui (clé d'entrée) : relancez la
+détection. Sans modèle, la détection est **identique** à la version précédente.
 
 **Limites assumées :**
 
-- **Aucune reconnaissance d'image.** L'activité visuelle distingue une image fixe d'une image
-  qui bouge. Elle ne sait pas si l'image montre un jeu, une vidéo regardée ou une rue. Ces trois
-  cas ne sont départagés que par la transcription. Sans mot caractéristique, la détection ne
-  conclut pas.
-- **Pas de format sans indice spécifique.** Sans expression caractéristique (ou terme du jeu),
-  un bloc reste indéterminé, même avec une image très animée ou deux voix équilibrées : une
-  vidéo animée n'est pas une preuve de réaction, une caméra qui bouge pas une preuve d'IRL, une
-  image animée pas une preuve de jeu.
-- **Corroboration, jamais certitude.** Une mesure qui va dans le sens du format ajoute au plus
-  0,2 au score ; une mesure qui va contre (image fixe pour une réaction, image très animée pour
-  un plateau) le diminue. Plafonds de confiance : **0,6** sur la transcription seule, **0,75**
-  avec une mesure qui corrobore (image **ou** répartition des voix), **0,9** avec les deux.
-  Seule la correction du créateur vaut 1.
+- **Sans reconnaissance d'image**, l'activité visuelle distingue seulement une image fixe d'une
+  image qui bouge ; un jeu, une vidéo regardée et une rue ne sont départagés que par la
+  transcription. Sans mot caractéristique, la détection ne conclut pas.
+- **Avec reconnaissance d'image**, une réaction à une vidéo de jeu ressemble à du jeu, une
+  cinématique à une vidéo regardée : les mots et la correction du créateur départagent. Les
+  seuils ne sont pas calibrés sur un grand corpus.
+- **Pas de format sans indice spécifique.** Une image très animée ou deux voix équilibrées ne
+  suffisent jamais : il faut des mots caractéristiques ou une image reconnue.
+- **Jamais de certitude.** La confiance est plafonnée selon le nombre de **familles d'indices
+  indépendantes** qui soutiennent le format : les mots, l'image (reconnaissance et activité
+  regardent le même écran : une seule famille) et la répartition des voix. **0,6** pour une
+  famille, **0,75** pour deux, **0,9** pour les trois. Seule la correction du créateur vaut 1.
 - **Piste unique « Tout ».** La répartition de la parole est inconnue et n'est jamais inventée.
-- **Profil de jeu générique.** Les termes du jeu ne servent pas d'indice. Une partie en équipe
-  sans image mesurée ressemble alors aussi à une discussion.
+- **Profil de jeu générique.** Les termes du jeu ne servent pas d'indice.
+- **Durée.** La reconnaissance parcourt les images clés de tout l'enregistrement : quelques
+  minutes pour plusieurs heures sur un disque local, beaucoup plus depuis un dossier Google
+  Drive non disponible hors connexion.
 - **Précision des transitions.** Les changements de format sont situés à un bloc près (60 s).
-- **Seuils prudents, non calibrés sur un grand corpus.** La correction reste la référence.
 
 ## Incertitude : ne pas conclure plutôt que se tromper
 
@@ -142,9 +172,17 @@ d'export audio. Le texte Discord non autorisé n'est jamais transmis, quel que s
 | GET     | `/api/recordings/:id/content-types`        | Détection, correction, segmentation effective et résumé               |
 | POST    | `/api/recordings/:id/content-types/detect` | Détection (job `detect_content_types`, voie `analysis`) ; `force`     |
 | PUT     | `/api/recordings/:id/content-types`        | Correction `{ requestId, segments }` ; `segments: null` = automatique |
+| GET     | `/api/vision-model`                        | État du modèle de reconnaissance d'image (absent, installé, en cours) |
+| POST    | `/api/vision-model/install`                | Téléchargement `{ acceptDownloadBytes }` (taille exacte), job         |
+| DELETE  | `/api/vision-model`                        | Suppression des fichiers du modèle                                    |
+
+Les deux actions sur le modèle sont réservées à l'interface locale (boucle locale, `Host`,
+`Origin`, `Sec-Fetch-Site`, corps JSON) : une page web quelconque ne peut ni lancer un
+téléchargement ni supprimer le modèle.
 
 La détection exige une transcription terminée (`ANALYSIS_NOT_READY` sinon). Une détection
-identique (mêmes transcriptions, original, profils et version du détecteur) est réutilisée.
+identique (mêmes transcriptions, original, profils, reconnaissance d'image et version du
+détecteur) est réutilisée.
 
 ## Profils de contenu
 
