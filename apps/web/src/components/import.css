@@ -8,8 +8,8 @@
   cursor: pointer;
 }
 .import-panel .btn-primary {
-  background: var(--mic);
-  color: #fff;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 .import-panel .btn:disabled {
   opacity: 0.6;
@@ -59,7 +59,7 @@
   color: var(--mic);
 }
 .import-item.status-imported .status-chip {
-  color: #15803d;
+  color: var(--ok);
 }
 .import-item.status-error .status-chip {
   color: var(--error);

@@ -16,7 +16,7 @@
   margin-top: 0.6rem;
 }
 .remove-dialog button.danger {
-  background: var(--error);
+  background: var(--danger);
   color: #fff;
   border: none;
   border-radius: 6px;

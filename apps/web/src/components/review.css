@@ -14,8 +14,8 @@
   cursor: pointer;
 }
 #revue .tab.active {
-  background: var(--mic);
-  border-color: var(--mic);
-  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
   font-weight: 600;
 }
