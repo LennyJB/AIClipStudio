@@ -112,3 +112,20 @@ de la bibliothèque (empreinte). L'export est écrit dans `storage/exports/`.
 | Média(s) de la bibliothèque manquant(s)       | Réimportez le même fichier, ou retirez le calque / l'effet sonore   |
 | Vérification des autorisations indisponible   | Vérifiez que l'API tourne ; le son revient après une réponse valide |
 | Le moteur de rendu ne prend pas en charge : … | Retirez l'élément indiqué (refus explicite, jamais ignoré)          |
+
+## Tête de lecture, calques libres et qualité (PR « enregistrements et pistes »)
+
+- **Tête de lecture** : la poignée rouge, au-dessus de la règle, se saisit et se fait glisser
+  (avec aimantation) ; un clic dans une zone vide de la timeline y place la lecture.
+- **Disposition « Libre (calques) »** : « Ajouter un calque cam », puis pour un calque :
+  « Dupliquer ce calque », « Supprimer ce calque » (4 calques au plus), rôle jeu / cam. La zone de
+  l'image source se **trace à la souris** sur la vignette de l'instant courant (zones sensibles
+  déjà masquées) ; le placement dans le 9:16 se règle avec les poignées de l'aperçu. Les zones
+  masquées s'appliquent à tous les calques, avant tout recadrage.
+- **Qualité** : vidéo de travail en **1080p**, à la cadence de la source (60 i/s au plus), jamais
+  agrandie au-delà de la source (`EDITOR_PROXY_HEIGHT`, défaut 1080) ; aperçu de rendu en
+  1080×1920 (`RENDER_PREVIEW_HEIGHT`, défaut 1920). Export final inchangé : 1080×1920, cadence de
+  la source plafonnée à 60 i/s.
+- **Encodeur de la vidéo de travail** (`EDITOR_PROXY_ENCODER`, défaut `auto`) : NVENC du GPU
+  NVIDIA, repli automatique sur x264 s'il échoue. Mesuré sur RTX 5070, 60 s de 1080p60 depuis une
+  source AV1 : NVENC 5,4 s / 60 Mo, x264 7,6 s / 25 Mo (fichier de cache, supprimable).

@@ -516,7 +516,12 @@ export class DerivativeService {
     recordingId: string,
     range: { startMs: number; endMs: number },
   ): Spec {
-    const params = { ...PROXY_PROFILE };
+    // Définition et encodeur réglables : ils entrent dans la clé (un réglage changé = nouveau proxy).
+    const params = {
+      ...PROXY_PROFILE,
+      height: this.ctx.config.editor.proxyHeight,
+      encoder: this.ctx.config.editor.proxyEncoder,
+    };
     const key = derivativeCacheKey({
       sourceFingerprint: fp,
       kind: 'video_proxy',
@@ -646,9 +651,15 @@ export class DerivativeService {
       windowEndMs: p.range.endMs,
       sourceFps: rec.video?.fps ?? null,
       probeBytes: this.ctx.config.render.probeBytes,
+      height: this.ctx.config.editor.proxyHeight,
+      encoder: this.ctx.config.editor.proxyEncoder,
       signal,
       onProgress: reportProgress,
     });
+    this.ctx.log.info(
+      { recordingId: rec.id, encoder: res.encoder, height: this.ctx.config.editor.proxyHeight },
+      'Vidéo de travail préparée',
+    );
     const d = this.repo.upsert({
       id: randomUUID(),
       cacheKey: spec.key,
