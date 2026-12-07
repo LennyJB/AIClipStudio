@@ -38,6 +38,8 @@ export interface ProfileSummary {
   id: string;
   name: string;
   contentTypes: string[];
+  /** Profil propre à un jeu (Valorant, Fortnite…) ; null : tout jeu. */
+  gameId: string | null;
   builtin: boolean;
   archived: boolean;
   activeVersion: number | null;
@@ -69,6 +71,17 @@ export interface StyleReference {
     limits: string[];
   } | null;
   error: { code: string; message: string } | null;
+  /** Lus localement à l'import (ou à l'analyse) ; null si encore inconnus. */
+  durationMs: number | null;
+  width: number | null;
+  height: number | null;
+  createdAt?: string;
+}
+
+export interface PickedFiles {
+  cancelled: boolean;
+  files: { path: string; fileName: string }[];
+  rejected: { fileName: string; reason: string }[];
 }
 
 export interface ProfileDetail {
@@ -76,7 +89,13 @@ export interface ProfileDetail {
   active: StyleVersion | null;
   draft: StyleVersion | null;
   changes: string[];
-  versions: { version: number; origin: string; createdAt: string; validated: boolean }[];
+  versions: {
+    version: number;
+    origin: string;
+    createdAt: string;
+    validated: boolean;
+    rejected?: boolean;
+  }[];
   references: StyleReference[];
   created?: boolean;
 }
@@ -88,8 +107,11 @@ export const styleApi = {
     getJson<{ groups: Record<string, string>; features: FeatureDef[] }>('/api/style/catalog'),
   profiles: () => getJson<{ profiles: ProfileSummary[] }>('/api/style-profiles'),
   profile: (id: string) => getJson<ProfileDetail>(`/api/style-profiles/${id}`),
-  createProfile: (name: string, contentTypes: string[]) =>
-    getJson<ProfileDetail>('/api/style-profiles', send('POST', { name, contentTypes })),
+  createProfile: (name: string, contentTypes: string[], gameId: string | null = null) =>
+    getJson<ProfileDetail>(
+      '/api/style-profiles',
+      send('POST', gameId ? { name, contentTypes, gameId } : { name, contentTypes }),
+    ),
   learn: (id: string) =>
     getJson<ProfileDetail>(`/api/style-profiles/${id}/learn`, send('POST', { requestId: rid() })),
   editDraft: (id: string, baseVersion: number, set: Record<string, Scalar>, clear: string[]) =>
@@ -102,7 +124,17 @@ export const styleApi = {
       `/api/style-profiles/${id}/validate`,
       send('POST', { requestId: rid(), version, featuresHash }),
     ),
+  reject: (id: string, version: number) =>
+    getJson<ProfileDetail>(
+      `/api/style-profiles/${id}/reject`,
+      send('POST', { requestId: rid(), version }),
+    ),
+  games: () => getJson<{ games: string[] }>('/api/games'),
   references: () => getJson<{ references: StyleReference[] }>('/api/style-references'),
+  /** Fenêtre native : vidéos montées (MP4/MOV/M4V) ou vidéo brute d'une paire. */
+  pickFiles: (purpose: 'edited' | 'raw') =>
+    getJson<PickedFiles>('/api/style-references/pick-files', send('POST', { purpose })),
+  thumbnailUrl: (id: string) => `/api/style-references/${id}/thumbnail`,
   importReference: (body: {
     kind: 'edited' | 'pair';
     path: string;

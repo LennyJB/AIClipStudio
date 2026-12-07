@@ -448,6 +448,7 @@ ajout seul, références (fichiers seulement référencés), applications.
 | Apprendre = nouveau brouillon ; versions et validations immuables ; empreinte des valeurs affichées vérifiée à la validation ; valeurs manuelles jamais remplacées              | Les préférences validées ne changent jamais automatiquement                          |
 | Application à la création du projet (`projectFromProposal`, option `style`) selon le format de l'extrait (étape 9) ; repères de rythme et d'effets sans modification du montage | Adaptation par passage ; aucun effet inventé ; création identique sans profil validé |
 | Aucune analyse externe ; aucune image, aucun son, aucun texte des références conservé                                                                                           | Vidéos privées jamais envoyées ; on apprend un style, pas un contenu                 |
+| Migration 15 : durée et dimensions des références, profils par jeu (`game_id`, Valorant/Fortnite/Minecraft fournis), refus de brouillon en ajout seul                           | Bibliothèque lisible ; styles indépendants par jeu ; « refuser » sans rien effacer   |
 
 ## 19. Import par l'explorateur Windows et vérification des pistes
 

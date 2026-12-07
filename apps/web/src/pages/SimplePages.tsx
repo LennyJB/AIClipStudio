@@ -7,18 +7,48 @@ import { href } from '../app/router';
 import { useTheme } from '../app/theme';
 import { JobsCenter } from '../components/JobsCenter';
 import { LibraryPanel } from '../library/LibraryPanel';
+import { useState } from 'react';
+import { ReferenceLibrary } from '../style/ReferenceLibrary';
 import { StylePanel } from '../style/StylePanel';
-import { Badge, ButtonLink, Callout, EmptyState, Facts, Panel, Skeleton } from '../ui/components';
+import {
+  Badge,
+  ButtonLink,
+  Callout,
+  EmptyState,
+  Facts,
+  Panel,
+  Skeleton,
+  Tabs,
+  usePersistentState,
+} from '../ui/components';
 import { PageHeader } from './PageHeader';
 
 export function ProfilesPage() {
+  const [tab, setTab] = usePersistentState<'profils' | 'references'>('acs.profilesTab', 'profils');
+  // Une référence analysée ou réassignée : le profil affiché est relu.
+  const [refreshKey, setRefreshKey] = useState(0);
   return (
     <div className="page page-embedded">
       <PageHeader
         title="Profils de montage"
-        description="Style appris par format de contenu. Vos réglages ne sont jamais modifiés en silence : tout changement proposé passe par un brouillon que vous validez."
+        description="Style appris par jeu et par format de contenu. Vos réglages ne sont jamais modifiés en silence : tout changement proposé passe par un brouillon que vous validez, modifiez ou refusez."
       />
-      <StylePanel />
+      <div className="profiles-tabs">
+        <Tabs
+          label="Profils de montage"
+          value={tab}
+          onChange={setTab}
+          items={[
+            { value: 'profils', label: 'Profils' },
+            { value: 'references', label: 'Références vidéo' },
+          ]}
+        />
+      </div>
+      {tab === 'profils' ? (
+        <StylePanel refreshKey={refreshKey} />
+      ) : (
+        <ReferenceLibrary onChanged={() => setRefreshKey((n) => n + 1)} />
+      )}
     </div>
   );
 }

@@ -523,6 +523,268 @@ ul.proposals > li {
 .style-changed {
   background: var(--accent-soft);
 }
+.profiles-tabs {
+  margin-bottom: 1rem;
+}
+.style-layout {
+  display: grid;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+@media (max-width: 1100px) {
+  .style-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.style-main {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+.style-profiles {
+  display: grid;
+  gap: 1rem;
+  position: sticky;
+  top: 0;
+}
+.profile-group h3 {
+  margin: 0 0 0.4rem;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.profile-chips {
+  display: grid;
+  gap: 0.4rem;
+}
+.profile-chip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.15rem 0.5rem;
+  align-items: center;
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  text-align: left;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.profile-chip:hover {
+  background: var(--hover);
+}
+.profile-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.profile-chip-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.profile-chip-meta {
+  grid-column: 1 / -1;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.profile-new {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.7rem;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+}
+.profile-new[open] > summary {
+  margin-bottom: 0.4rem;
+}
+.profile-types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.style-summary {
+  display: grid;
+  gap: 0.75rem;
+}
+.style-summary-group h3 {
+  margin: 0 0 0.25rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+/* Références vidéo */
+.ref-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 1rem 0 0.75rem;
+}
+.ref-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 0.85rem;
+}
+.ref-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.ref-card[data-status='failed'] {
+  border-color: var(--danger);
+}
+.ref-thumb {
+  position: relative;
+  /* Format commun (vertical ou horizontal) : la miniature est contenue, jamais déformée. */
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  background: var(--bg);
+  display: grid;
+  place-items: center;
+}
+.ref-thumb img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.ref-thumb-missing {
+  color: var(--faint);
+}
+.ref-duration,
+.ref-kind {
+  position: absolute;
+  bottom: 0.4rem;
+  padding: 0.1rem 0.4rem;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+  background: rgb(0 0 0 / 72%);
+  border-radius: 6px;
+}
+.ref-duration {
+  right: 0.4rem;
+}
+.ref-kind {
+  left: 0.4rem;
+}
+.ref-body {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.6rem 0.7rem 0.4rem;
+  min-width: 0;
+}
+.ref-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.ref-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ref-meta {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ref-error {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--error);
+}
+.ref-profile {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.ref-profile select {
+  flex: 1;
+  min-width: 0;
+}
+.ref-findings summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  color: var(--link);
+}
+.ref-findings dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.15rem 0.5rem;
+  margin: 0.4rem 0;
+  font-size: 0.8rem;
+}
+.ref-findings dt {
+  color: var(--muted);
+}
+.ref-findings dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ref-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  padding: 0 0.4rem 0.4rem;
+  margin-top: auto;
+}
+.ref-manual {
+  margin: 0.75rem 0;
+}
+.ref-manual-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+.ref-manual-row input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.ref-import-list {
+  list-style: none;
+  display: grid;
+  gap: 0.25rem;
+  padding: 0;
+  margin: 0.75rem 0;
+}
+.ref-import-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.ref-import-list li[data-status='error'] {
+  color: var(--error);
+}
+.ref-import-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* ------------------------------------------------------------------ */
 /* Bibliothèque de médias (étape 7f)                                    */

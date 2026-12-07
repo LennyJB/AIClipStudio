@@ -52,7 +52,7 @@ Base : branche `feature/refonte-interface` (PR #33, non fusionnée). Les PR ci-d
 avec estimation du coût et validation explicite avant chaque appel. Chaque PR part de la
 précédente tant que celle-ci n'est pas fusionnée ; aucune n'est fusionnée automatiquement.
 
-### PR A — Références vidéo (Profils → Références vidéo)
+### PR A — Références vidéo (Profils → Références vidéo) — réalisée
 
 - **Web** : onglet « Références vidéo » dans Profils :
   - grille de cartes (miniature, durée, nom, profil, état) ;
