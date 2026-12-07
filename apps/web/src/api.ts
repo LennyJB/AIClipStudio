@@ -423,7 +423,7 @@ export interface AnalysisManifest {
   triage: { scope: string; chunks: { index: number; startMs: number; endMs: number }[] };
 }
 
-export const send = (method: 'POST' | 'PUT', body: unknown): RequestInit => ({
+export const send = (method: 'POST' | 'PUT' | 'DELETE', body: unknown): RequestInit => ({
   method,
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify(body),
@@ -1045,7 +1045,7 @@ export interface ContentSegment {
 }
 
 export interface DetectedContentSegment extends ContentSegment {
-  basis: ('transcription' | 'structure_audio' | 'visuel')[];
+  basis: ('transcription' | 'structure_audio' | 'visuel' | 'image')[];
   candidates: { type: Exclude<SegmentContentType, 'unknown'>; score: number }[];
   reason?: string;
 }
@@ -1099,4 +1099,28 @@ export const contentApi = {
       `/api/recordings/${recordingId}/content-types`,
       send('PUT', { requestId, segments }),
     ),
+};
+
+/** Modèle de reconnaissance d'image locale (CLIP), facultatif. */
+export interface VisionModelStatus {
+  state: 'absent' | 'installed';
+  model: {
+    id: string;
+    name: string;
+    license: string;
+    source: string;
+    revision: string;
+    totalBytes: number;
+  };
+  installedAt: string | null;
+  job: Job | null;
+  lastError: string | null;
+}
+
+export const visionApi = {
+  status: () => getJson<VisionModelStatus>('/api/vision-model'),
+  /** Le créateur accepte la taille EXACTE annoncée : sinon le serveur refuse. */
+  install: (acceptDownloadBytes: number) =>
+    getJson<VisionModelStatus>('/api/vision-model/install', send('POST', { acceptDownloadBytes })),
+  remove: () => getJson<VisionModelStatus>('/api/vision-model', send('DELETE', {})),
 };

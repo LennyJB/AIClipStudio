@@ -7,15 +7,20 @@
  *  - structure audio : part de parole du créateur et des coéquipiers, équilibre entre voix
  *    (seulement si les voix sont sur des pistes séparées) ;
  *  - visuel : activité de l'image (différence entre images clés, mesurée par FFmpeg) quand elle
- *    a été mesurée. Ce n'est PAS une reconnaissance d'image : une image qui change beaucoup (jeu,
- *    vidéo regardée, caméra en mouvement) se distingue d'une webcam fixe, rien de plus.
+ *    a été mesurée : une image qui change beaucoup (jeu, vidéo regardée, caméra en mouvement) se
+ *    distingue d'une webcam fixe, rien de plus ;
+ *  - image (v3, facultatif) : RECONNAISSANCE d'image locale (CLIP), quand le créateur a installé
+ *    le modèle : probabilité, image par image, que l'écran montre un jeu, une webcam, une vidéo
+ *    regardée, un plateau ou une rue.
  *
  * Principes :
- *  - seuls des indices SPÉCIFIQUES (mots du format, termes du jeu) peuvent désigner un format ;
- *    l'image et la répartition des voix ne font que corroborer ou contredire (`scoreBlock`) ;
- *  - jamais de fausse certitude : confiance plafonnée à 0,6 sur la transcription seule, 0,75 avec
- *    une mesure qui corrobore, 0,9 avec deux ; un score faible ou trop proche du second, ou
- *    l'absence d'indice spécifique ⇒ « indéterminé » ;
+ *  - seuls des indices SPÉCIFIQUES peuvent désigner un format : les mots (expressions du format,
+ *    termes du jeu) et, en v3, la reconnaissance d'image ; l'activité de l'image et la
+ *    répartition des voix ne font que corroborer ou contredire (`scoreBlock`) ;
+ *  - jamais de fausse certitude : la confiance est plafonnée selon le nombre de FAMILLES
+ *    d'indices indépendantes qui soutiennent le format (mots, image, voix) : 0,6 pour une, 0,75
+ *    pour deux, 0,9 pour trois (reconnaissance et activité de l'image forment UNE famille) ; un
+ *    score faible ou trop proche du second, ou l'absence d'indice spécifique ⇒ « indéterminé » ;
  *  - jamais un type unique imposé : l'enregistrement est découpé en blocs, lissés puis fusionnés
  *    en segments ; un stream varié est résumé « mixte ».
  */
@@ -26,7 +31,7 @@ import { normalizeForQuote } from '../analysis/text';
 import type { AnalysisSegment } from '../analysis/types';
 
 /** Version du détecteur : toute modification des règles change l'empreinte des détections. */
-export const CONTENT_DETECTOR_VERSION = 'content-v2'; // v2 : l'image ne fait que corroborer
+export const CONTENT_DETECTOR_VERSION = 'content-v3'; // v3 : reconnaissance d'image (CLIP local)
 /** Taille d'un bloc d'observation. Les changements de format sont situés à ce pas près. */
 export const CONTENT_BLOCK_MS = 60_000;
 /** Score minimal du meilleur type pour conclure. */
@@ -38,12 +43,21 @@ export const CONTENT_MIN_MARGIN = 0.1;
  * retenu : environ une expression caractéristique toutes les deux minutes.
  */
 export const CONTENT_MIN_SPECIFIC = 0.25;
-/** Confiance maximale quand seule la transcription soutient la décision. */
+/** Confiance maximale quand une seule famille d'indices (mots, image ou voix) soutient la décision. */
 export const TRANSCRIPT_ONLY_CAP = 0.6;
-/** Confiance maximale avec UNE mesure qui corrobore (image OU répartition des voix). */
+/** Confiance maximale avec DEUX familles d'indices (ex. mots et image, ou mots et voix). */
 export const SINGLE_CORROBORATION_CAP = 0.75;
-/** Confiance maximale avec deux mesures qui corroborent (image ET répartition des voix). */
+/** Confiance maximale avec les trois familles d'indices (mots, image, voix). */
 export const CORROBORATED_CAP = 0.9;
+/**
+ * Reconnaissance d'image : probabilité moyenne d'un type sous laquelle elle ne dit rien
+ * (`IMAGE_FLOOR`) et à partir de laquelle elle est pleinement convaincante (`IMAGE_FULL`).
+ * Valeurs prudentes, non calibrées sur un grand corpus.
+ */
+export const IMAGE_FLOOR = 0.25;
+export const IMAGE_FULL = 0.65;
+/** Images reconnues nécessaires dans un bloc pour que la reconnaissance compte. */
+export const IMAGE_MIN_SAMPLES = 2;
 /** Segment plus court : absorbé par ses voisins s'ils sont du même type, sinon douteux. */
 export const SHORT_SEGMENT_MS = 3 * 60_000;
 /**
@@ -55,7 +69,7 @@ export const SHORT_SEGMENT_MS = 3 * 60_000;
 const VISUAL_SCALE = 15;
 
 /** Sources d'indices d'une décision. */
-export type ContentBasis = 'transcription' | 'structure_audio' | 'visuel';
+export type ContentBasis = 'transcription' | 'structure_audio' | 'visuel' | 'image';
 
 export interface ContentCandidate {
   type: ContentType;
@@ -100,6 +114,13 @@ export interface VisualSample {
   score: number;
 }
 
+/** Reconnaissance d'image (CLIP local) : probabilité de chaque étiquette pour une image. */
+export interface ImageSample {
+  tMs: number;
+  /** Clés : types de contenu, et `none` (écran noir, écran d'attente…). */
+  probs: Readonly<Record<string, number>>;
+}
+
 export interface ContentDetectionInput {
   durationMs: number;
   segments: readonly AnalysisSegment[];
@@ -110,6 +131,8 @@ export interface ContentDetectionInput {
   gameTermsMeaningful: boolean;
   /** Activité visuelle ; null : non mesurée (pas de vidéo, mesure impossible). */
   visual: readonly VisualSample[] | null;
+  /** Reconnaissance d'image (v3) ; null ou absent : non utilisée (modèle non installé…). */
+  image?: readonly ImageSample[] | null;
 }
 
 interface BlockFeatures {
@@ -124,6 +147,8 @@ interface BlockFeatures {
   lexicon: Record<ContentType, number>;
   expressive: number;
   visual: number | null;
+  /** Probabilité moyenne de chaque type selon la reconnaissance d'image ; null : non utilisée. */
+  image: Record<ContentType, number> | null;
 }
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
@@ -212,6 +237,16 @@ export function blockFeatures(input: ContentDetectionInput): BlockFeatures[] {
         visual = clamp01(mean / VISUAL_SCALE);
       }
     }
+    let image: Record<ContentType, number> | null = null;
+    if (input.image) {
+      const samples = input.image.filter((v) => v.tMs >= b.startMs && v.tMs < b.endMs);
+      if (samples.length >= IMAGE_MIN_SAMPLES) {
+        image = {} as Record<ContentType, number>;
+        for (const t of CONTENT_TYPES) {
+          image[t] = round(samples.reduce((a, v) => a + (v.probs[t] ?? 0), 0) / samples.length);
+        }
+      }
+    }
     return {
       startMs: b.startMs,
       endMs: b.endMs,
@@ -223,6 +258,7 @@ export function blockFeatures(input: ContentDetectionInput): BlockFeatures[] {
       lexicon,
       expressive: clamp01(expressive / 4 / minutes),
       visual,
+      image,
     };
   });
 }
@@ -230,10 +266,10 @@ export function blockFeatures(input: ContentDetectionInput): BlockFeatures[] {
 type Contribution = Record<ContentBasis, number>;
 
 /**
- * Indices SPÉCIFIQUES d'un format (0..1) : ce qui désigne sémantiquement le format. Seuls les
- * mots prononcés le peuvent ici : expressions caractéristiques du profil de contenu et, pour le
- * gaming, termes d'un profil de jeu spécifique. L'activité de l'image et la répartition des voix
- * ne désignent AUCUN format : elles ne font que corroborer (ou contredire) ces indices.
+ * Indices SPÉCIFIQUES d'un format portés par les MOTS (0..1) : expressions caractéristiques du
+ * profil de contenu et, pour le gaming, termes d'un profil de jeu spécifique. L'activité de
+ * l'image et la répartition des voix ne désignent AUCUN format : elles ne font que corroborer
+ * (ou contredire). La reconnaissance d'image a ses propres indices (`imageEvidence`).
  */
 export function specificEvidence(f: BlockFeatures): Record<ContentType, number> {
   const lx = f.lexicon;
@@ -246,10 +282,22 @@ export function specificEvidence(f: BlockFeatures): Record<ContentType, number> 
   };
 }
 
+/** Indices SPÉCIFIQUES portés par la reconnaissance d'image (0..1) ; 0 si elle n'est pas utilisée. */
+export function imageEvidence(f: BlockFeatures): Record<ContentType, number> {
+  const out = {} as Record<ContentType, number>;
+  for (const t of CONTENT_TYPES) {
+    out[t] = f.image ? clamp01((f.image[t] - IMAGE_FLOOR) / (IMAGE_FULL - IMAGE_FLOOR)) : 0;
+  }
+  return out;
+}
+
 /**
  * Score de chaque type pour un bloc, avec la part de chaque source d'indices.
  *
  *  - `transcription` : indices spécifiques (60 %), plus les interjections pour la réaction ;
+ *  - `image` (v3) : la reconnaissance d'image désigne aussi un format. Le score de désignation
+ *    vaut 0,6 × le plus fort des deux (mots, image) + 0,15 × le plus faible : deux familles
+ *    d'accord renforcent le score sans l'additionner deux fois ;
  *  - `structure_audio`, `visuel` : corroboration (≤ 0,2 chacune) quand la mesure va dans le sens
  *    du format, contradiction (jusqu'à −0,15) quand elle va contre (image très animée pour un
  *    format « plateau », image fixe pour un format « en mouvement »).
@@ -260,6 +308,7 @@ export function specificEvidence(f: BlockFeatures): Record<ContentType, number> 
  */
 export function scoreBlock(f: BlockFeatures): Record<ContentType, Contribution> {
   const spec = specificEvidence(f);
+  const img = imageEvidence(f);
   const measured = f.visual !== null;
   const vHigh = f.visual ?? 0;
   const vLow = measured ? 1 - vHigh : 0;
@@ -268,33 +317,54 @@ export function scoreBlock(f: BlockFeatures): Record<ContentType, Contribution> 
   const moving = 0.2 * vHigh - 0.15 * vLow; // jeu, vidéo regardée, extérieur
   const still = 0.2 * vLow - 0.15 * vHigh; //  webcam, plateau
   const raw: Record<ContentType, Contribution> = {
-    gaming: { transcription: 0.6 * spec.gaming, structure_audio: 0, visuel: moving },
+    gaming: { transcription: 0.6 * spec.gaming, structure_audio: 0, visuel: moving, image: 0 },
     just_chatting: {
       transcription: 0.6 * spec.just_chatting,
       structure_audio: 0.2 * solo * (1 - balance),
       visuel: still,
+      image: 0,
     },
     reaction: {
       transcription: 0.6 * spec.reaction + 0.1 * f.expressive,
       structure_audio: 0,
       visuel: moving,
+      image: 0,
     },
-    podcast: { transcription: 0.6 * spec.podcast, structure_audio: 0.2 * balance, visuel: still },
-    irl: { transcription: 0.6 * spec.irl, structure_audio: 0, visuel: moving },
+    podcast: {
+      transcription: 0.6 * spec.podcast,
+      structure_audio: 0.2 * balance,
+      visuel: still,
+      image: 0,
+    },
+    irl: { transcription: 0.6 * spec.irl, structure_audio: 0, visuel: moving, image: 0 },
   };
   for (const t of CONTENT_TYPES) {
-    if (spec[t] < CONTENT_MIN_SPECIFIC) {
-      raw[t] = { transcription: 0.6 * spec[t], structure_audio: 0, visuel: 0 };
+    // Image trop peu convaincante : elle ne compte pas (ni pour désigner, ni pour départager).
+    const i = img[t] >= CONTENT_MIN_SPECIFIC ? img[t] : 0;
+    // 0,6 × max(mots, image) + 0,15 × min(mots, image), réparti entre les deux sources.
+    raw[t].image = 0.6 * Math.max(0, i - spec[t]) + 0.15 * Math.min(spec[t], i);
+    if (Math.max(spec[t], i) < CONTENT_MIN_SPECIFIC) {
+      raw[t] = { transcription: 0.6 * spec[t], structure_audio: 0, visuel: 0, image: 0 };
     }
   }
   return raw;
 }
 
-const total = (c: Contribution) => Math.max(0, c.transcription + c.structure_audio + c.visuel);
+const total = (c: Contribution) =>
+  Math.max(0, c.transcription + c.structure_audio + c.visuel + c.image);
 
-/** Mesures hors transcription qui vont dans le sens du format retenu. */
-const corroborations = (c: Contribution) =>
-  (c.structure_audio >= 0.05 ? 1 : 0) + (c.visuel >= 0.05 ? 1 : 0);
+/**
+ * Familles d'indices INDÉPENDANTES qui soutiennent le format retenu : les mots, l'image
+ * (reconnaissance ou activité : une seule famille, elles regardent le même écran) et la
+ * répartition des voix.
+ */
+function families(c: Contribution, words: number, image: number): number {
+  return (
+    (words >= CONTENT_MIN_SPECIFIC ? 1 : 0) +
+    (image >= CONTENT_MIN_SPECIFIC || c.visuel >= 0.05 ? 1 : 0) +
+    (c.structure_audio >= 0.05 ? 1 : 0)
+  );
+}
 
 interface BlockDecision {
   startMs: number;
@@ -309,6 +379,7 @@ interface BlockDecision {
 function decideBlock(f: BlockFeatures): BlockDecision {
   const scores = scoreBlock(f);
   const spec = specificEvidence(f);
+  const img = imageEvidence(f);
   const candidates = CONTENT_TYPES.map((type) => ({ type, score: round(total(scores[type])) }))
     .filter((c) => c.score > 0)
     .sort((a, b) => b.score - a.score || a.type.localeCompare(b.type));
@@ -321,10 +392,16 @@ function decideBlock(f: BlockFeatures): BlockDecision {
     reason,
   });
   // Ni parole ni image mesurée : rien sur quoi s'appuyer.
-  if (f.speechRatio < 0.1 && f.visual === null) return unknown('peu de parole, image non mesurée');
+  if (f.speechRatio < 0.1 && f.visual === null && f.image === null) {
+    return unknown('peu de parole, image non mesurée');
+  }
   const best = candidates[0];
-  if (!best || spec[best.type] < CONTENT_MIN_SPECIFIC) {
-    return unknown('aucun indice propre à un format (image et voix ne suffisent pas)');
+  if (!best || Math.max(spec[best.type], img[best.type]) < CONTENT_MIN_SPECIFIC) {
+    return unknown(
+      f.image
+        ? 'aucun indice propre à un format (ni mots caractéristiques, ni image reconnue)'
+        : 'aucun indice propre à un format (image et voix ne suffisent pas)',
+    );
   }
   if (best.score < CONTENT_MIN_SCORE) return unknown('indices insuffisants');
   const margin = round(best.score - (candidates[1]?.score ?? 0));
@@ -332,9 +409,12 @@ function decideBlock(f: BlockFeatures): BlockDecision {
     return unknown(`indices trop proches (${candidates[0]!.type} / ${candidates[1]!.type})`);
   }
   const c = scores[best.type];
-  const basis = (['transcription', 'structure_audio', 'visuel'] as const).filter((k) => c[k] > 0);
-  // Plafond selon la corroboration : jamais une certitude tirée d'une simple activité d'image.
-  const cap = [TRANSCRIPT_ONLY_CAP, SINGLE_CORROBORATION_CAP, CORROBORATED_CAP][corroborations(c)]!;
+  const basis = (['transcription', 'image', 'structure_audio', 'visuel'] as const).filter(
+    (k) => c[k] > 0,
+  );
+  // Plafond selon le nombre de familles d'indices : jamais de certitude tirée d'une seule.
+  const n = Math.max(1, families(c, spec[best.type], img[best.type]));
+  const cap = [TRANSCRIPT_ONLY_CAP, SINGLE_CORROBORATION_CAP, CORROBORATED_CAP][n - 1]!;
   const confidence = round(Math.min(cap, 0.4 + margin + (best.score - CONTENT_MIN_SCORE)), 2);
   return { ...base, type: best.type, confidence, basis };
 }

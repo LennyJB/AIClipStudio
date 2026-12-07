@@ -4,7 +4,9 @@
  * existante est encore valable (analyse éditoriale, affichage).
  *
  * Elle couvre tout ce qui détermine la détection : original, transcriptions retenues, rôles des
- * pistes, profil de jeu, profils de contenu, présence de vidéo et version du détecteur.
+ * pistes, profil de jeu, profils de contenu, présence de vidéo, reconnaissance d'image utilisée
+ * (modèle, descriptions, intervalle ; absente si le modèle n'est pas installé) et version du
+ * détecteur. Installer le modèle périme donc les détections faites sans lui.
  */
 import { CONTENT_DETECTOR_VERSION, profileHash, stableHash } from '@acs/editorial';
 
@@ -15,6 +17,8 @@ export interface ContentKeyParts {
   game: { id: string } & Record<string, unknown>;
   contentProfiles: unknown;
   hasVideo: boolean;
+  /** Identité de la reconnaissance d'image utilisée ; null : non utilisée. */
+  vision?: string | null;
 }
 
 export function contentDetectionKey(
@@ -33,5 +37,7 @@ export function contentDetectionKey(
     game: { id: p.game.id, hash: profileHash(p.game) },
     content: profileHash(p.contentProfiles),
     video: p.hasVideo,
+    // Absente (et non `null`) sans reconnaissance d'image : clé v2 inchangée hors version.
+    ...(p.vision ? { vision: p.vision } : {}),
   });
 }

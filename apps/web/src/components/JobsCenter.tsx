@@ -15,6 +15,7 @@ export const JOB_TYPE_LABELS: Record<string, string> = {
   video_proxy: 'Vidéo de travail',
   thumbnail_sprite: 'Vignettes',
   detect_content_types: 'Détection des types de contenu',
+  install_vision_model: 'Téléchargement du modèle de reconnaissance d’image',
 };
 
 type Filter = 'active' | 'failed' | 'done' | 'all';
