@@ -468,7 +468,7 @@ describe('cohérence base ↔ effectiveDecisions (propriété)', () => {
         }
       }),
     );
-  });
+  }, 30_000); // propriété : 100 suites, lente quand tous les tests tournent en parallèle
 });
 
 describe('journal', () => {

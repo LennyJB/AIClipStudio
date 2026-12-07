@@ -170,6 +170,11 @@ export const EnvSchema = z.object({
   MEDIA_ASSET_MAX_IMAGE_SIDE: z.coerce.number().int().min(64).max(8192).default(4096),
   MEDIA_ASSET_MAX_AUDIO_SEC: z.coerce.number().int().min(1).max(300).default(60),
   /**
+   * Taille maximale d'une vidéo de référence téléversée (Mo) : vidéo montée ou vidéo brute
+   * (fichier entier reçu avant d'en garder un extrait). Copiée dans storage/style-references/.
+   */
+  STYLE_REFERENCE_MAX_MB: z.coerce.number().int().min(1).max(65536).default(8192),
+  /**
    * Éditeur (étape 7d) : origines EXACTES de l'interface autorisées à lire les médias de travail
    * (proxy non masqué, pistes de montage). Uniquement des origines `http:` locales (127.0.0.1,
    * localhost, [::1]) : toute autre valeur fait échouer le démarrage. Les en-têtes `Host`
@@ -280,6 +285,7 @@ export interface AppConfig {
   audioTrackRoles: TrackRole[];
   cache: { maxBytes: number };
   assets: { maxBytes: number; maxImageSide: number; maxImagePixels: number; maxAudioMs: number };
+  styleReferences: { maxBytes: number };
   render: { finalCrf: number; x264Preset: string; previewHeight: number; probeBytes: number };
   clipWindow: { marginMs: number; gridMs: number };
   editor: {
@@ -393,6 +399,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, rootDir: string = ROOT_DIR): 
       maxImagePixels: e.MEDIA_ASSET_MAX_IMAGE_SIDE * e.MEDIA_ASSET_MAX_IMAGE_SIDE,
       maxAudioMs: e.MEDIA_ASSET_MAX_AUDIO_SEC * 1000,
     },
+    styleReferences: { maxBytes: e.STYLE_REFERENCE_MAX_MB * 1024 * 1024 },
     render: {
       finalCrf: e.RENDER_FINAL_CRF,
       x264Preset: e.RENDER_X264_PRESET,

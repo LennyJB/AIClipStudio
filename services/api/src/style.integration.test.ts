@@ -6,7 +6,16 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -87,9 +96,55 @@ const call = async <T = Json>(
   return { status: res.statusCode, body: (res.body ? res.json() : null) as T };
 };
 
-const importRef = async (body: Json) => {
-  const r = await call('POST', '/api/style-references', body);
-  return r;
+/** En-têtes d'une requête de l'interface (même origine). */
+const UI = { host: '127.0.0.1:5173', 'sec-fetch-site': 'same-origin' };
+/** Téléverse un fichier (corps brut) ; `name` : nom AFFICHÉ envoyé par le navigateur. */
+const upload = async (
+  file: string,
+  query: Record<string, string | number> = {},
+  url = '/api/style-references/upload',
+  method: 'POST' | 'PUT' = 'POST',
+  name = path.basename(file),
+) => {
+  const qs = new URLSearchParams({
+    name,
+    ...Object.fromEntries(Object.entries(query).map(([k, v]) => [k, String(v)])),
+  });
+  const res = await app.inject({
+    method,
+    url: `${url}?${qs.toString()}`,
+    headers: { ...UI, 'content-type': 'application/octet-stream' },
+    payload: readFileSync(file),
+  });
+  return { status: res.statusCode, body: res.json() as Json };
+};
+const attachRaw = (id: string, file: string, query: Record<string, string | number> = {}) =>
+  upload(file, query, `/api/style-references/${id}/raw`, 'PUT');
+/** Vidéo montée téléversée, puis (paire) vidéo brute associée. */
+const importRef = async (b: {
+  kind: 'edited' | 'pair';
+  path: string;
+  rawPath?: string;
+  profileId?: string;
+}) => {
+  const r = await upload(b.path, b.profileId ? { profileId: b.profileId } : {});
+  if (b.kind !== 'pair' || r.status >= 300) return r;
+  const a = await attachRaw(r.body.reference.id, b.rawPath!);
+  expect(a.status, JSON.stringify(a.body)).toBe(200);
+  return { status: r.status, body: { ...r.body, reference: a.body.reference } };
+};
+/** Fichiers présents dans le stockage géré des références (chemins relatifs). */
+const managedFiles = () => {
+  const root = path.join(config.paths.storage, 'style-references');
+  const out: string[] = [];
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.isDirectory()) walk(path.join(d, e.name));
+      else out.push(path.relative(root, path.join(d, e.name)).split(path.sep).join('/'));
+    }
+  };
+  if (existsSync(root)) walk(root);
+  return out.sort();
 };
 const analyze = async (id: string) => {
   const r = await call('POST', `/api/style-references/${id}/analyze`, {});
@@ -243,16 +298,19 @@ describe.skipIf(!enabled)(
       db?.close();
     });
 
-    it('six profils fournis (aucun validé) ; catalogue honnête sur ce qui est mesurable', async () => {
+    it('profils fournis : six par format et trois par jeu (aucun validé) ; catalogue honnête sur ce qui est mesurable', async () => {
       await setup();
       const p = (await call('GET', '/api/style-profiles')).body.profiles;
-      expect(p.map((x: Json) => x.id)).toEqual([
-        'gaming',
-        'just_chatting',
-        'reaction',
-        'podcast',
-        'irl',
-        'mixed',
+      expect(p.map((x: Json) => [x.id, x.gameId])).toEqual([
+        ['gaming', null],
+        ['valorant', 'valorant'],
+        ['fortnite', 'fortnite'],
+        ['minecraft', 'minecraft'],
+        ['just_chatting', null],
+        ['reaction', null],
+        ['podcast', null],
+        ['irl', null],
+        ['mixed', null],
       ]);
       expect(p.every((x: Json) => x.activeVersion === null && x.builtin)).toBe(true);
       const c = (await call('GET', '/api/style/catalog')).body;
@@ -294,22 +352,113 @@ describe.skipIf(!enabled)(
       });
     });
 
-    it('imports refusés : chemin relatif, paire sans brut, même fichier deux fois, vidéo sans image, paire sans son', async () => {
+    it('téléversements refusés : format, nom, type de corps, origine, sans image, profil inconnu, brut identique ; rien ne reste', async () => {
       await setup();
-      expect((await importRef({ kind: 'edited', path: 'relatif.mp4' })).status).toBe(400);
-      expect((await importRef({ kind: 'pair', path: pairEdited })).status).toBe(400);
-      expect((await importRef({ kind: 'edited', path: pairEdited, rawPath: raw })).status).toBe(
+      const code = async (p: Promise<{ status: number; body: Json }>) => {
+        const r = await p;
+        return [r.status, r.body.error?.code];
+      };
+      // Format : la vidéo montée doit être MP4/MOV/M4V.
+      expect(await code(upload(raw))).toEqual([400, 'MEDIA_UNSUPPORTED']);
+      // Nom affiché seulement : aucun chemin.
+      expect(await code(upload(reference, {}, undefined, 'POST', '../x.mp4'))).toEqual([
         400,
-      );
-      expect(
-        (await importRef({ kind: 'pair', path: pairEdited, rawPath: pairEdited })).body.error.code,
-      ).toBe('VALIDATION_FAILED');
-      expect((await importRef({ kind: 'edited', path: audioOnly })).body.error.code).toBe(
+        'VALIDATION_FAILED',
+      ]);
+      // Son seul déguisé en MP4 : refusé par la sonde, pas par l'extension.
+      expect(await code(upload(audioOnly, {}, undefined, 'POST', 'son.mp4'))).toEqual([
+        400,
         'MEDIA_UNSUPPORTED',
-      );
+      ]);
+      // Fichier qui n'est pas une vidéo.
+      const junk = path.join(dir, 'faux.mp4');
+      writeFileSync(junk, 'pas une vidéo');
+      expect(await code(upload(junk))).toEqual([400, 'MEDIA_UNSUPPORTED']);
+      expect(await code(upload(reference, { profileId: 'inexistant' }))).toEqual([
+        404,
+        'NOT_FOUND',
+      ]);
+      // JSON (ancien import par chemin) : la route n'existe plus.
+      const legacy = await call('POST', '/api/style-references', {
+        kind: 'edited',
+        path: reference,
+      });
+      expect(legacy.status).toBe(404);
+      const json = await app.inject({
+        method: 'POST',
+        url: '/api/style-references/upload?name=a.mp4',
+        headers: { ...UI, 'content-type': 'application/json' },
+        payload: { path: reference },
+      });
+      expect(json.json().error.code).toBe('VALIDATION_FAILED');
+      // Autre origine : refusée avant toute écriture.
+      const cross = await app.inject({
+        method: 'POST',
+        url: '/api/style-references/upload?name=a.mp4',
+        headers: {
+          ...UI,
+          'sec-fetch-site': 'cross-site',
+          'content-type': 'application/octet-stream',
+        },
+        payload: readFileSync(reference),
+      });
+      expect(cross.statusCode).toBe(403);
+      // Brut identique au montage : refusé.
+      const r = await upload(pairEdited);
+      expect(r.status).toBe(201);
+      expect(await code(attachRaw(r.body.reference.id, pairEdited))).toEqual([
+        400,
+        'VALIDATION_FAILED',
+      ]);
+      // Brut sans son : l'alignement se fait sur le son.
+      const mute = path.join(dir, 'muet.mkv');
+      ff([
+        ...['-f', 'lavfi', '-i', 'color=c=red:s=160x90:r=10:d=2'],
+        ...['-c:v', 'libx264', '-preset', 'ultrafast', mute],
+      ]);
+      expect(await code(attachRaw(r.body.reference.id, mute))).toEqual([400, 'MEDIA_UNSUPPORTED']);
+      // Extrait incohérent.
+      expect(await code(attachRaw(r.body.reference.id, raw, { startMs: 5000 }))).toEqual([
+        400,
+        'VALIDATION_FAILED',
+      ]);
       expect(
-        (await importRef({ kind: 'edited', path: reference, profileId: 'inexistant' })).status,
-      ).toBe(404);
+        await code(attachRaw(r.body.reference.id, raw, { startMs: 5000, endMs: 5500 })),
+      ).toEqual([400, 'VALIDATION_FAILED']);
+      // Seule la copie acceptée reste ; aucun fichier temporaire.
+      expect(managedFiles()).toEqual([
+        `${r.body.reference.id.slice(0, 2)}/${r.body.reference.id}-edited.mp4`,
+      ]);
+    });
+
+    it('taille : plafond STYLE_REFERENCE_MAX_MB (413), espace disque insuffisant (507), corps tronqué ; rien ne reste', async () => {
+      await setup();
+      const size = readFileSync(reference).length;
+      const store = services.style.store as unknown as { maxBytes: number };
+      store.maxBytes = size - 1;
+      const big = await upload(reference);
+      expect([big.status, big.body.error.code]).toEqual([413, 'FILE_TOO_LARGE']);
+      expect(big.body.error.details).toMatchObject({ sizeBytes: size, maxBytes: size - 1 });
+      store.maxBytes = 8 * 1024 ** 3;
+      const free = vi.spyOn(services.style.store, 'freeBytes').mockResolvedValue(1024);
+      const low = await upload(reference);
+      expect([low.status, low.body.error.code]).toEqual([507, 'DISK_SPACE_LOW']);
+      expect(low.body.error.details).toMatchObject({ neededBytes: size, freeBytes: 1024 });
+      free.mockRestore();
+      // Taille annoncée supérieure aux octets reçus : fichier incomplet refusé.
+      const truncated = await app.inject({
+        method: 'POST',
+        url: '/api/style-references/upload?name=a.mp4',
+        headers: {
+          ...UI,
+          'content-type': 'application/octet-stream',
+          'content-length': String(size),
+        },
+        payload: readFileSync(reference).subarray(0, 1000),
+      });
+      expect(truncated.statusCode).toBeGreaterThanOrEqual(400);
+      expect(managedFiles()).toEqual([]);
+      expect((await call('GET', '/api/style-references')).body.references).toEqual([]);
     });
 
     it('paire brut + montage : plans retrouvés dans le brut, coupes éditoriales et part conservée', async () => {
@@ -321,6 +470,11 @@ describe.skipIf(!enabled)(
         profileId: 'gaming',
       });
       expect(r.status).toBe(201);
+      expect(r.body.reference).toMatchObject({
+        kind: 'pair',
+        rawFileName: 'brut.mkv',
+        raw: { fileName: 'brut.mkv', storage: 'managed', offsetMs: null, durationMs: null },
+      });
       const a = await analyze(r.body.reference.id);
       expect(a.status, JSON.stringify(a.error)).toBe('analyzed');
       expect(a.analysis.pair).toMatchObject({
@@ -407,6 +561,81 @@ describe.skipIf(!enabled)(
         )
         .get() as { features_json: string };
       expect(JSON.parse(v1.features_json)['sous_titres.font']).toBeUndefined();
+    });
+
+    it('refus d’un brouillon : jamais appliqué ni repris ; version validée intacte ; non reproposé à l’identique', async () => {
+      await setup();
+      const r = await importRef({ kind: 'edited', path: reference, profileId: 'valorant' });
+      await analyze(r.body.reference.id);
+      await call('PUT', '/api/style-profiles/valorant/draft', {
+        requestId: randomUUID(),
+        baseVersion: 0,
+        set: { 'sous_titres.font': 'Inter' },
+      });
+      await validate('valorant'); // v1 validée : réglage manuel seul
+      const l = await learn('valorant'); // v2 : brouillon appris (police manuelle conservée)
+      expect(l.body.draft.version).toBe(2);
+      expect(l.body.draft.features['sous_titres.font'].origin).toBe('manual');
+      const reqId = randomUUID();
+      // Seul le brouillon en attente peut être refusé.
+      expect(
+        (
+          await call('POST', '/api/style-profiles/valorant/reject', {
+            requestId: randomUUID(),
+            version: 1,
+          })
+        ).body.error.code,
+      ).toBe('PRECONDITION_FAILED');
+      const rej = await call('POST', '/api/style-profiles/valorant/reject', {
+        requestId: reqId,
+        version: 2,
+      });
+      expect(rej.status).toBe(200);
+      expect(rej.body).toMatchObject({
+        draft: null,
+        profile: { activeVersion: 1, draftPending: false, latestVersion: 2 },
+      });
+      expect(rej.body.versions.map((v: Json) => [v.version, v.validated, v.rejected])).toEqual([
+        [1, true, false],
+        [2, false, true],
+      ]);
+      // Rejeu idempotent ; identifiant réutilisé pour autre chose : refusé.
+      expect(
+        (
+          await call('POST', '/api/style-profiles/valorant/reject', {
+            requestId: reqId,
+            version: 2,
+          })
+        ).status,
+      ).toBe(200);
+      // Une version refusée ne peut pas être validée.
+      const v2 = db
+        .prepare(
+          "SELECT features_hash AS h FROM style_profile_versions WHERE profile_id='valorant' AND version=2",
+        )
+        .get() as { h: string };
+      expect(
+        (
+          await call('POST', '/api/style-profiles/valorant/validate', {
+            requestId: randomUUID(),
+            version: 2,
+            featuresHash: v2.h,
+          })
+        ).body.error.code,
+      ).toBe('PRECONDITION_FAILED');
+      // Réapprendre les mêmes observations : rien de nouveau n'est reproposé.
+      expect((await learn('valorant')).body).toMatchObject({ created: false, draft: null });
+      // Un réglage manuel part de la version validée, jamais du brouillon refusé.
+      const e = await editDraft('valorant', { 'audio.musicBed': 'discrete' });
+      expect(e.body.draft.version).toBe(3);
+      expect(e.body.draft.features['rythme.cutsPerMinute']).toBeUndefined();
+      expect(Object.keys(e.body.draft.features).sort()).toEqual([
+        'audio.musicBed',
+        'sous_titres.font',
+      ]);
+      expect(() => db.prepare('UPDATE style_profile_rejections SET version = 1').run()).toThrow(
+        /ajout seul/u,
+      );
     });
 
     it('profils personnalisés : création, types, archivage ; types d’un profil fourni non modifiables', async () => {
@@ -504,6 +733,48 @@ describe.skipIf(!enabled)(
       });
     });
 
+    it('profils par jeu : un stream Valorant reçoit le profil Valorant, jamais celui de Fortnite', async () => {
+      const video = await setup();
+      for (const [id, font] of [
+        ['gaming', 'Montserrat ExtraBold'],
+        ['fortnite', 'Inter'],
+      ] as const) {
+        await call('PUT', `/api/style-profiles/${id}/draft`, {
+          requestId: randomUUID(),
+          baseVersion: 0,
+          set: { 'sous_titres.font': font },
+        });
+        await validate(id);
+      }
+      const { clip, rec } = await acceptedClip(video);
+      db.prepare(`UPDATE recordings SET game_id = 'valorant' WHERE id = ?`).run(rec.id);
+      // Seul Fortnite est validé parmi les jeux : le profil Gaming général s'applique.
+      const p1 = await createProject(clip.id);
+      expect(p1.body.document.captions.style.font).toBe('Montserrat ExtraBold');
+      expect(
+        (await call('GET', `/api/clip-projects/${p1.body.project.id}/style`)).body,
+      ).toMatchObject({ profileId: 'gaming' });
+      // Profil de jeu personnalisé : vérifié (jeu existant, passages de jeu seulement).
+      expect(
+        (await call('POST', '/api/style-profiles', { name: 'X', gameId: 'inconnu' })).status,
+      ).toBe(400);
+      expect(
+        (
+          await call('POST', '/api/style-profiles', {
+            name: 'X',
+            gameId: 'valorant',
+            contentTypes: ['podcast'],
+          })
+        ).status,
+      ).toBe(400);
+      const custom = await call('POST', '/api/style-profiles', {
+        name: 'Valorant (ranked)',
+        gameId: 'valorant',
+      });
+      expect(custom.status).toBe(201);
+      expect(custom.body.profile).toMatchObject({ gameId: 'valorant', contentTypes: ['gaming'] });
+    });
+
     it('apprentissage depuis l’éditeur : décisions du créateur proposées dans un brouillon, version validée intacte', async () => {
       const video = await setup();
       await call('PUT', '/api/style-profiles/gaming/draft', {
@@ -542,15 +813,265 @@ describe.skipIf(!enabled)(
       expect(l.body.active.features['sous_titres.uppercase']).toBeUndefined();
     });
 
-    it('suppression d’une référence : seule la fiche disparaît, le fichier est intact', async () => {
+    it('bibliothèque : durée et dimensions lues à l’import ; miniature JPEG locale, en cache, régénérée si effacée', async () => {
       await setup();
       const before = sha(reference);
-      const r = await importRef({ kind: 'edited', path: reference });
-      expect((await call('DELETE', `/api/style-references/${r.body.reference.id}`)).status).toBe(
-        204,
-      );
-      expect((await call('GET', `/api/style-references/${r.body.reference.id}`)).status).toBe(404);
+      const r = await importRef({ kind: 'edited', path: reference, profileId: 'gaming' });
+      expect(r.body.reference).toMatchObject({ durationMs: 12_000, width: 180, height: 320 });
+      const id = r.body.reference.id;
+      const UI = { host: '127.0.0.1:5173', 'sec-fetch-site': 'same-origin' };
+      const get = () =>
+        app.inject({ method: 'GET', url: `/api/style-references/${id}/thumbnail`, headers: UI });
+      const t = await get();
+      expect(t.statusCode, t.body).toBe(200);
+      expect(t.headers['content-type']).toBe('image/jpeg');
+      expect(t.headers['x-content-type-options']).toBe('nosniff');
+      expect(t.rawPayload.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8])); // JPEG
+      const cached = path.join(config.paths.processing, 'style-references');
+      const files = readdirSync(cached);
+      expect(files).toHaveLength(1);
+      expect(files[0]).toMatch(new RegExp(`^${id}-[0-9a-f]{16}-t1\\.jpg$`, 'u'));
+      // Image de 180×320 : largeur conservée (≤ 360 px), proportions intactes.
+      const probe = execFileSync(FFPROBE, [
+        ...['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height'],
+        ...['-of', 'csv=p=0', path.join(cached, files[0]!)],
+      ]).toString();
+      expect(probe.trim()).toBe('180,320');
+      // Effacée par le nettoyage : recréée à la demande.
+      rmSync(path.join(cached, files[0]!));
+      expect((await get()).statusCode).toBe(200);
+      // Requête d'une autre origine : refusée (mêmes protections que les médias de l'éditeur).
+      const cross = await app.inject({
+        method: 'GET',
+        url: `/api/style-references/${id}/thumbnail`,
+        headers: { ...UI, 'sec-fetch-site': 'cross-site' },
+      });
+      expect(cross.statusCode).toBe(403);
       expect(sha(reference)).toBe(before);
+    });
+
+    it('référence d’avant la migration 15 (durée inconnue) : complétée par sa prochaine analyse', async () => {
+      await setup();
+      const r = await importRef({ kind: 'edited', path: reference });
+      const id = r.body.reference.id;
+      db.prepare(
+        'UPDATE style_references SET duration_ms = NULL, width = NULL, height = NULL WHERE id = ?',
+      ).run(id);
+      expect((await call('GET', `/api/style-references/${id}`)).body.reference).toMatchObject({
+        durationMs: null,
+        width: null,
+      });
+      const a = await analyze(id);
+      expect(a).toMatchObject({ durationMs: 12_000, width: 180, height: 320 });
+    });
+
+    it('miniature : fichier de référence introuvable → 404 explicite, rien d’inventé', async () => {
+      await setup();
+      const r = await importRef({ kind: 'edited', path: reference });
+      // Copie gérée effacée hors de l'application : signalée, jamais remplacée en silence.
+      for (const f of managedFiles())
+        rmSync(path.join(config.paths.storage, 'style-references', f));
+      const t = await app.inject({
+        method: 'GET',
+        url: `/api/style-references/${r.body.reference.id}/thumbnail`,
+        headers: { host: '127.0.0.1:5173', 'sec-fetch-site': 'same-origin' },
+      });
+      expect(t.statusCode).toBe(404);
+      expect(t.json().error.code).toBe('MEDIA_NOT_FOUND');
+    });
+
+    it('suppression d’une référence : ses copies gérées et sa miniature disparaissent, l’original est intact', async () => {
+      await setup();
+      const before = sha(pairEdited);
+      const rawBefore = sha(raw);
+      const r = await importRef({ kind: 'pair', path: pairEdited, rawPath: raw });
+      const id = r.body.reference.id;
+      const thumb = await app.inject({
+        method: 'GET',
+        url: `/api/style-references/${id}/thumbnail`,
+        headers: UI,
+      });
+      expect(thumb.statusCode).toBe(200);
+      expect(managedFiles()).toHaveLength(2);
+      expect((await call('DELETE', `/api/style-references/${id}`)).status).toBe(204);
+      expect((await call('GET', `/api/style-references/${id}`)).status).toBe(404);
+      expect(managedFiles()).toEqual([]);
+      expect(readdirSync(path.join(config.paths.processing, 'style-references'))).toEqual([]);
+      expect(sha(pairEdited)).toBe(before);
+      expect(sha(raw)).toBe(rawBefore);
+    });
+
+    it('vidéo montée téléversée : copie gérée identique octet pour octet, aucun chemin exposé, original intact', async () => {
+      await setup();
+      const before = sha(reference);
+      const r = await upload(reference, { profileId: 'gaming' });
+      expect(r.status).toBe(201);
+      const id = r.body.reference.id;
+      expect(r.body.reference).toMatchObject({
+        storage: 'managed',
+        sizeBytes: readFileSync(reference).length,
+        raw: null,
+        kind: 'edited',
+        profileId: 'gaming',
+        status: 'pending',
+      });
+      expect(JSON.stringify(r.body)).not.toContain(config.paths.storage);
+      expect(managedFiles()).toEqual([`${id.slice(0, 2)}/${id}-edited.mp4`]);
+      const copy = path.join(config.paths.storage, 'style-references', managedFiles()[0]!);
+      expect(sha(copy)).toBe(before);
+      expect(sha(reference)).toBe(before);
+      // En base : chemin RELATIF au stockage (le dossier peut être déplacé).
+      const row = db
+        .prepare('SELECT source_path, source_storage FROM style_references WHERE id = ?')
+        .get(id);
+      expect(row).toEqual({
+        source_path: `style-references/${managedFiles()[0]}`,
+        source_storage: 'managed',
+      });
+    });
+
+    it('vidéo brute facultative : associée plus tard (extrait seulement), remplacée, retirée sans toucher la référence', async () => {
+      await setup();
+      const rawBefore = sha(raw);
+      const r = await upload(pairEdited, { profileId: 'gaming' });
+      const id = r.body.reference.id;
+      const solo = await analyze(id);
+      expect(solo).toMatchObject({ status: 'analyzed', kind: 'edited', raw: null });
+      expect(solo.analysis.pair).toBeNull();
+
+      // Extrait [3 s, 30 s[ du brut (44 s) : seul ce passage est conservé.
+      const a = await attachRaw(id, raw, { startMs: 3000, endMs: 30_000 });
+      expect(a.status, JSON.stringify(a.body)).toBe(200);
+      expect(a.body.reference).toMatchObject({
+        kind: 'pair',
+        status: 'pending',
+        raw: { fileName: 'brut.mkv', storage: 'managed', offsetMs: 3000, durationMs: 27_000 },
+      });
+      const files = managedFiles();
+      expect(files).toHaveLength(2);
+      const rawRel = files.find((f) => f.includes('-raw-'))!;
+      const rawCopy = path.join(config.paths.storage, 'style-references', rawRel);
+      const dur = Number(
+        execFileSync(FFPROBE, [
+          ...['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', rawCopy],
+        ])
+          .toString()
+          .trim(),
+      );
+      expect(dur).toBeGreaterThan(26);
+      expect(dur).toBeLessThan(31);
+      expect(a.body.reference.raw.sizeBytes).toBeLessThan(readFileSync(raw).length);
+      // Les deux vidéos disponibles : comparaison locale (plans retrouvés dans l'extrait).
+      const paired = await analyze(id);
+      expect(paired.status, JSON.stringify(paired.error)).toBe('analyzed');
+      expect(paired.analysis.pair).toMatchObject({
+        totalShots: 3,
+        alignedShots: 3,
+        reliable: true,
+      });
+
+      // Espace occupé : copies gérées seulement.
+      const u = (await call('GET', '/api/style-references/storage')).body;
+      expect(u).toMatchObject({
+        editedBytes: readFileSync(pairEdited).length,
+        rawBytes: a.body.reference.raw.sizeBytes,
+        managedReferences: 1,
+        externalReferences: 0,
+        maxUploadBytes: 8192 * 1024 * 1024,
+      });
+      expect(u.totalBytes).toBe(u.editedBytes + u.rawBytes);
+      expect(u.freeBytes).toBeGreaterThan(0);
+
+      // Remplacement par le fichier entier : l'ancienne copie brute est supprimée.
+      const full = await attachRaw(id, raw);
+      expect(full.body.reference.raw).toMatchObject({
+        offsetMs: null,
+        durationMs: null,
+        sizeBytes: readFileSync(raw).length,
+      });
+      expect(managedFiles()).toHaveLength(2);
+      expect(managedFiles()).not.toContain(rawRel);
+
+      // Retrait du brut : la référence montée et sa copie restent.
+      const removeRaw = async () => {
+        const res = await app.inject({
+          method: 'DELETE',
+          url: `/api/style-references/${id}/raw`,
+          headers: UI,
+        });
+        return { status: res.statusCode, body: res.json() as Json };
+      };
+      const rm = await removeRaw();
+      expect(rm.status).toBe(200);
+      expect(rm.body.reference).toMatchObject({
+        kind: 'edited',
+        raw: null,
+        rawFileName: null,
+        status: 'pending',
+      });
+      expect(managedFiles()).toEqual([`${id.slice(0, 2)}/${id}-edited.mp4`]);
+      expect((await removeRaw()).status).toBe(404);
+      expect(sha(raw)).toBe(rawBefore);
+      expect((await analyze(id)).analysis.pair).toBeNull();
+    });
+
+    it('analyse en cours : brut et suppression refusés (les fichiers sont en lecture)', async () => {
+      await setup();
+      const r = await upload(pairEdited);
+      const id = r.body.reference.id;
+      db.prepare("UPDATE style_references SET status = 'analyzing' WHERE id = ?").run(id);
+      expect((await attachRaw(id, raw)).body.error.code).toBe('CONFLICT');
+      expect((await call('DELETE', `/api/style-references/${id}`)).body.error.code).toBe(
+        'CONFLICT',
+      );
+      expect(managedFiles()).toHaveLength(1);
+    });
+
+    it('référence importée par chemin AVANT la migration 16 : toujours analysée et affichée ; son fichier n’est jamais supprimé', async () => {
+      await setup();
+      const before = sha(reference);
+      const id = randomUUID();
+      const { fingerprintFile } = await import('@acs/media');
+      services.style.repo.insertReference({
+        id,
+        kind: 'edited',
+        label: 'ancienne',
+        sourcePath: reference,
+        fileName: path.basename(reference),
+        fingerprint: (await fingerprintFile(reference)).hash,
+        rawPath: null,
+        rawFileName: null,
+        rawFingerprint: null,
+        contentType: null,
+        profileId: 'gaming',
+        durationMs: null,
+        width: null,
+        height: null,
+      });
+      expect((await call('GET', `/api/style-references/${id}`)).body.reference).toMatchObject({
+        storage: 'external',
+        sizeBytes: null,
+      });
+      expect((await analyze(id)).status).toBe('analyzed');
+      const thumb = await app.inject({
+        method: 'GET',
+        url: `/api/style-references/${id}/thumbnail`,
+        headers: UI,
+      });
+      expect(thumb.statusCode).toBe(200);
+      expect((await call('GET', '/api/style-references/storage')).body).toMatchObject({
+        totalBytes: 0,
+        externalReferences: 1,
+      });
+      // Même fichier téléversé ensuite : dédupliqué (la fiche existante est renvoyée).
+      expect((await upload(reference)).body).toMatchObject({
+        created: false,
+        reference: { id },
+      });
+      expect((await call('DELETE', `/api/style-references/${id}`)).status).toBe(204);
+      expect(existsSync(reference)).toBe(true);
+      expect(sha(reference)).toBe(before);
+      expect(managedFiles()).toEqual([]);
     });
   },
 );

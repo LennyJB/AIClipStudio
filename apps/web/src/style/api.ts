@@ -1,5 +1,6 @@
 /** Client de l'API « style de montage » (étape 10). */
 import { getJson, send, type Job } from '../api';
+import { uploadFile, type UploadProgress } from './upload';
 
 export type StyleSource = 'reference' | 'pair' | 'editor';
 export type Scalar = number | boolean | string;
@@ -38,6 +39,8 @@ export interface ProfileSummary {
   id: string;
   name: string;
   contentTypes: string[];
+  /** Profil propre à un jeu (Valorant, Fortnite…) ; null : tout jeu. */
+  gameId: string | null;
   builtin: boolean;
   archived: boolean;
   activeVersion: number | null;
@@ -69,14 +72,51 @@ export interface StyleReference {
     limits: string[];
   } | null;
   error: { code: string; message: string } | null;
+  /** Lus localement à l'import (ou à l'analyse) ; null si encore inconnus. */
+  durationMs: number | null;
+  width: number | null;
+  height: number | null;
+  /** `managed` : copie téléversée dans le stockage ; `external` : ancien import par chemin. */
+  storage?: 'managed' | 'external';
+  sizeBytes?: number | null;
+  /** Vidéo brute facultative (fichier entier, ou extrait conservé). */
+  raw?: {
+    fileName: string | null;
+    storage: 'managed' | 'external' | null;
+    sizeBytes: number | null;
+    offsetMs: number | null;
+    durationMs: number | null;
+  } | null;
+  createdAt?: string;
 }
+
+export interface ReferenceStorage {
+  editedBytes: number;
+  rawBytes: number;
+  totalBytes: number;
+  managedReferences: number;
+  externalReferences: number;
+  freeBytes: number | null;
+  marginBytes: number;
+  maxUploadBytes: number;
+  editedExtensions: string[];
+  rawExtensions: string[];
+}
+
+type UploadOpts = { onProgress?: (p: UploadProgress) => void; signal?: AbortSignal };
 
 export interface ProfileDetail {
   profile: ProfileSummary;
   active: StyleVersion | null;
   draft: StyleVersion | null;
   changes: string[];
-  versions: { version: number; origin: string; createdAt: string; validated: boolean }[];
+  versions: {
+    version: number;
+    origin: string;
+    createdAt: string;
+    validated: boolean;
+    rejected?: boolean;
+  }[];
   references: StyleReference[];
   created?: boolean;
 }
@@ -88,8 +128,11 @@ export const styleApi = {
     getJson<{ groups: Record<string, string>; features: FeatureDef[] }>('/api/style/catalog'),
   profiles: () => getJson<{ profiles: ProfileSummary[] }>('/api/style-profiles'),
   profile: (id: string) => getJson<ProfileDetail>(`/api/style-profiles/${id}`),
-  createProfile: (name: string, contentTypes: string[]) =>
-    getJson<ProfileDetail>('/api/style-profiles', send('POST', { name, contentTypes })),
+  createProfile: (name: string, contentTypes: string[], gameId: string | null = null) =>
+    getJson<ProfileDetail>(
+      '/api/style-profiles',
+      send('POST', gameId ? { name, contentTypes, gameId } : { name, contentTypes }),
+    ),
   learn: (id: string) =>
     getJson<ProfileDetail>(`/api/style-profiles/${id}/learn`, send('POST', { requestId: rid() })),
   editDraft: (id: string, baseVersion: number, set: Record<string, Scalar>, clear: string[]) =>
@@ -102,17 +145,47 @@ export const styleApi = {
       `/api/style-profiles/${id}/validate`,
       send('POST', { requestId: rid(), version, featuresHash }),
     ),
-  references: () => getJson<{ references: StyleReference[] }>('/api/style-references'),
-  importReference: (body: {
-    kind: 'edited' | 'pair';
-    path: string;
-    rawPath?: string;
-    profileId?: string | null;
-  }) =>
-    getJson<{ created: boolean; reference: StyleReference }>(
-      '/api/style-references',
-      send('POST', body),
+  reject: (id: string, version: number) =>
+    getJson<ProfileDetail>(
+      `/api/style-profiles/${id}/reject`,
+      send('POST', { requestId: rid(), version }),
     ),
+  games: () => getJson<{ games: string[] }>('/api/games'),
+  references: () => getJson<{ references: StyleReference[] }>('/api/style-references'),
+  storage: () => getJson<ReferenceStorage>('/api/style-references/storage'),
+  thumbnailUrl: (id: string) => `/api/style-references/${id}/thumbnail`,
+  /** Téléverse une vidéo MONTÉE (copiée dans le stockage d'AI Clip Studio). */
+  uploadReference: (file: File, profileId: string | null, opts: UploadOpts = {}) => {
+    const q = new URLSearchParams({ name: file.name });
+    if (profileId) q.set('profileId', profileId);
+    return uploadFile<{ created: boolean; reference: StyleReference }>(
+      `/api/style-references/upload?${q.toString()}`,
+      file,
+      opts,
+    );
+  },
+  /** Associe (ou remplace) la vidéo BRUTE : fichier entier, ou extrait [startMs, endMs[. */
+  attachRaw: (
+    id: string,
+    file: File,
+    excerpt: { startMs: number; endMs: number } | null,
+    opts: UploadOpts = {},
+  ) => {
+    const q = new URLSearchParams({ name: file.name });
+    if (excerpt) {
+      q.set('startMs', String(excerpt.startMs));
+      q.set('endMs', String(excerpt.endMs));
+    }
+    return uploadFile<{ reference: StyleReference }>(
+      `/api/style-references/${id}/raw?${q.toString()}`,
+      file,
+      { ...opts, method: 'PUT' },
+    );
+  },
+  removeRaw: (id: string) =>
+    getJson<{ reference: StyleReference }>(`/api/style-references/${id}/raw`, {
+      method: 'DELETE',
+    }),
   updateReference: (id: string, body: { profileId: string | null }) =>
     getJson<{ reference: StyleReference }>(`/api/style-references/${id}`, {
       method: 'PATCH',
