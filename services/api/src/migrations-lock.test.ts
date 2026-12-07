@@ -22,6 +22,7 @@ const LOCKED: Record<number, string> = {
   12: '5404f828b40024b3ee582bc4dbaf9c6d75810306d4d20999e137c6351ab13ff1',
   13: '28985a8dc941129b0f9565f43956ae3c8fc27cf1a02cf7c6091cb0c5e75e370f',
   14: '6a588da2ee750fa2e85efaab9f00b21129878912d4c5dfdfeb142331f55e7e3a',
+  15: '00248cc0131e42c7fdbc63b1b7ad721b597191895aa9691aac024314e3d03dd9',
 };
 
 const fingerprint = (m: (typeof MIGRATIONS)[number]) =>

@@ -14,6 +14,8 @@
  *  - une valeur réglée à la main n'est jamais remplacée par l'apprentissage.
  */
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { access } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import {
@@ -43,6 +45,7 @@ import {
 import { stableHash } from '@acs/editorial';
 import {
   audioEnvelope,
+  extractFrame,
   fingerprintFile,
   probeMedia,
   scanAudioStyle,
@@ -64,6 +67,9 @@ import {
 } from './repository';
 
 export const STYLE_ANALYZER_VERSION = 'style-v1';
+/** Version des miniatures de référence (incrémentée si leur rendu change : nouveau fichier). */
+export const REFERENCE_THUMBNAIL_VERSION = 1;
+const THUMBNAIL_WIDTH = 360;
 
 const TARGETS = ['gaming', 'just_chatting', 'reaction', 'podcast', 'irl', 'mixed'] as const;
 const RequestId = z.string().min(8).max(100);
@@ -136,6 +142,13 @@ const parse = <T extends z.ZodType>(schema: T, data: unknown): z.output<T> => {
 
 export const featuresHash = (f: StyleFeatures) => stableHash(f);
 
+/** Durée connue d'une référence : sonde à l'import, sinon résumé de sa dernière analyse. */
+function referenceDuration(r: StyleReferenceRow): number | null {
+  if (r.durationMs !== null) return r.durationMs;
+  const d = (r.analysis?.['summary'] as { durationMs?: unknown } | undefined)?.durationMs;
+  return typeof d === 'number' ? d : null;
+}
+
 /** Vue publique d'une référence : jamais de chemin complet (seulement le nom du fichier). */
 export function publicReference(r: StyleReferenceRow) {
   return {
@@ -150,6 +163,9 @@ export function publicReference(r: StyleReferenceRow) {
     analyzerVersion: r.analyzerVersion,
     analysis: r.analysis,
     error: r.errorCode ? { code: r.errorCode, message: r.errorMessage } : null,
+    durationMs: referenceDuration(r),
+    width: r.width,
+    height: r.height,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
   };
@@ -157,6 +173,9 @@ export function publicReference(r: StyleReferenceRow) {
 
 export class StyleService {
   readonly repo: StyleRepository;
+
+  /** Miniatures en cours de génération : une seule extraction par fichier à la fois. */
+  private readonly thumbnails = new Map<string, Promise<string>>();
 
   constructor(
     private readonly ctx: AppContext,
@@ -574,8 +593,61 @@ export class StyleService {
       rawFingerprint: rawFp,
       contentType: b.contentType ?? null,
       profileId: b.profileId ?? null,
+      durationMs: info.durationSec ? Math.round(info.durationSec * 1000) : null,
+      width: info.video.width ?? null,
+      height: info.video.height ?? null,
     });
     return { created: true, reference: this.reference(id) };
+  }
+
+  /**
+   * Miniature d'une référence : UNE image extraite localement de la vidéo montée (jamais
+   * transmise ailleurs que cette interface locale), mise en cache dans `processing/` (cache
+   * régénérable : le nettoyage peut l'effacer, elle est alors recréée à la demande).
+   */
+  async thumbnail(id: string): Promise<string> {
+    const r = this.referenceRow(id);
+    const dir = path.join(this.ctx.config.paths.processing, 'style-references');
+    const out = path.join(
+      dir,
+      `${r.id}-${r.fingerprint.slice(0, 16)}-t${REFERENCE_THUMBNAIL_VERSION}.jpg`,
+    );
+    if (existsSync(out)) return out;
+    const pending = this.thumbnails.get(out);
+    if (pending) return pending;
+    const job = (async () => {
+      try {
+        await access(r.sourcePath);
+      } catch {
+        throw new AppError('MEDIA_NOT_FOUND', 'Fichier de référence introuvable');
+      }
+      const info = await probeMedia(this.ctx.config.tools.ffprobe, r.sourcePath);
+      const durationMs = Math.round((info.durationSec ?? 0) * 1000);
+      if (!info.video?.width || !info.video.height) {
+        throw new AppError('MEDIA_UNSUPPORTED', 'Dimensions de la vidéo inconnues');
+      }
+      // Image représentative : un peu après le début (évite un écran noir d'ouverture).
+      const atMs = Math.max(0, Math.min(Math.round(durationMs * 0.2), 3000, durationMs - 100));
+      await extractFrame({
+        ffmpegPath: this.ctx.config.tools.ffmpeg,
+        inputPath: r.sourcePath,
+        outputPath: out,
+        allowedDir: dir,
+        atMs,
+        videoWidth: info.video.width,
+        videoHeight: info.video.height,
+        crop: { x: 0, y: 0, w: 1, h: 1 },
+        masks: [],
+        maxWidth: THUMBNAIL_WIDTH,
+      });
+      return out;
+    })();
+    this.thumbnails.set(out, job);
+    try {
+      return await job;
+    } finally {
+      this.thumbnails.delete(out);
+    }
   }
 
   updateReference(id: string, body: unknown) {
@@ -641,6 +713,13 @@ export class StyleService {
       const durationMs = Math.round((info.durationSec ?? 0) * 1000);
       if (durationMs < 1000)
         throw new AppError('MEDIA_UNSUPPORTED', 'Vidéo trop courte ou durée inconnue');
+      if (r.durationMs === null) {
+        this.repo.setReferenceMedia(r.id, {
+          durationMs,
+          width: info.video?.width ?? null,
+          height: info.video?.height ?? null,
+        });
+      }
       const limits: string[] = [];
       const video = await scanVideoStyle(ff, r.sourcePath, durationMs, { signal });
       reportProgress(0.4);

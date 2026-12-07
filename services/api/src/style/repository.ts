@@ -55,6 +55,10 @@ export interface StyleReferenceRow {
   analysis: Record<string, unknown> | null;
   errorCode: string | null;
   errorMessage: string | null;
+  /** Lus par la sonde locale (migration 15) ; null pour une référence importée avant. */
+  durationMs: number | null;
+  width: number | null;
+  height: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -105,6 +109,9 @@ const toReference = (r: any): StyleReferenceRow => ({
   analysis: r.analysis_json ? JSON.parse(r.analysis_json) : null,
   errorCode: r.error_code,
   errorMessage: r.error_message,
+  durationMs: r.duration_ms ?? null,
+  width: r.width ?? null,
+  height: r.height ?? null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -269,13 +276,17 @@ export class StyleRepository {
       | 'rawFingerprint'
       | 'contentType'
       | 'profileId'
+      | 'durationMs'
+      | 'width'
+      | 'height'
     >,
   ) {
     this.db
       .prepare(
         `INSERT INTO style_references
-           (id, kind, label, source_path, file_name, fingerprint, raw_path, raw_file_name, raw_fingerprint, content_type, profile_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, kind, label, source_path, file_name, fingerprint, raw_path, raw_file_name, raw_fingerprint, content_type, profile_id,
+            duration_ms, width, height)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         r.id,
@@ -289,7 +300,22 @@ export class StyleRepository {
         r.rawFingerprint,
         r.contentType,
         r.profileId,
+        r.durationMs,
+        r.width,
+        r.height,
       );
+  }
+  /** Complète durée et dimensions (références importées avant la migration 15). */
+  setReferenceMedia(
+    id: string,
+    m: { durationMs: number; width: number | null; height: number | null },
+  ) {
+    this.db
+      .prepare(
+        `UPDATE style_references SET duration_ms = ?, width = COALESCE(?, width), height = COALESCE(?, height),
+           updated_at = ${NOW} WHERE id = ?`,
+      )
+      .run(m.durationMs, m.width, m.height, id);
   }
   updateReference(
     id: string,

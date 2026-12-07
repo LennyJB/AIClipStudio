@@ -542,6 +542,75 @@ describe.skipIf(!enabled)(
       expect(l.body.active.features['sous_titres.uppercase']).toBeUndefined();
     });
 
+    it('bibliothèque : durée et dimensions lues à l’import ; miniature JPEG locale, en cache, régénérée si effacée', async () => {
+      await setup();
+      const before = sha(reference);
+      const r = await importRef({ kind: 'edited', path: reference, profileId: 'gaming' });
+      expect(r.body.reference).toMatchObject({ durationMs: 12_000, width: 180, height: 320 });
+      const id = r.body.reference.id;
+      const UI = { host: '127.0.0.1:5173', 'sec-fetch-site': 'same-origin' };
+      const get = () =>
+        app.inject({ method: 'GET', url: `/api/style-references/${id}/thumbnail`, headers: UI });
+      const t = await get();
+      expect(t.statusCode, t.body).toBe(200);
+      expect(t.headers['content-type']).toBe('image/jpeg');
+      expect(t.headers['x-content-type-options']).toBe('nosniff');
+      expect(t.rawPayload.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8])); // JPEG
+      const cached = path.join(config.paths.processing, 'style-references');
+      const { readdirSync, rmSync } = await import('node:fs');
+      const files = readdirSync(cached);
+      expect(files).toHaveLength(1);
+      expect(files[0]).toMatch(new RegExp(`^${id}-[0-9a-f]{16}-t1\\.jpg$`, 'u'));
+      // Image de 180×320 : largeur conservée (≤ 360 px), proportions intactes.
+      const probe = execFileSync(FFPROBE, [
+        ...['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height'],
+        ...['-of', 'csv=p=0', path.join(cached, files[0]!)],
+      ]).toString();
+      expect(probe.trim()).toBe('180,320');
+      // Effacée par le nettoyage : recréée à la demande.
+      rmSync(path.join(cached, files[0]!));
+      expect((await get()).statusCode).toBe(200);
+      // Requête d'une autre origine : refusée (mêmes protections que les médias de l'éditeur).
+      const cross = await app.inject({
+        method: 'GET',
+        url: `/api/style-references/${id}/thumbnail`,
+        headers: { ...UI, 'sec-fetch-site': 'cross-site' },
+      });
+      expect(cross.statusCode).toBe(403);
+      expect(sha(reference)).toBe(before);
+    });
+
+    it('référence d’avant la migration 15 (durée inconnue) : complétée par sa prochaine analyse', async () => {
+      await setup();
+      const r = await importRef({ kind: 'edited', path: reference });
+      const id = r.body.reference.id;
+      db.prepare(
+        'UPDATE style_references SET duration_ms = NULL, width = NULL, height = NULL WHERE id = ?',
+      ).run(id);
+      expect((await call('GET', `/api/style-references/${id}`)).body.reference).toMatchObject({
+        durationMs: null,
+        width: null,
+      });
+      const a = await analyze(id);
+      expect(a).toMatchObject({ durationMs: 12_000, width: 180, height: 320 });
+    });
+
+    it('miniature : fichier de référence introuvable → 404 explicite, rien d’inventé', async () => {
+      await setup();
+      const moved = path.join(dir, 'deplacee.mp4');
+      copyFileSync(reference, moved);
+      const r = await importRef({ kind: 'edited', path: moved });
+      const { rmSync } = await import('node:fs');
+      rmSync(moved);
+      const t = await app.inject({
+        method: 'GET',
+        url: `/api/style-references/${r.body.reference.id}/thumbnail`,
+        headers: { host: '127.0.0.1:5173', 'sec-fetch-site': 'same-origin' },
+      });
+      expect(t.statusCode).toBe(404);
+      expect(t.json().error.code).toBe('MEDIA_NOT_FOUND');
+    });
+
     it('suppression d’une référence : seule la fiche disparaît, le fichier est intact', async () => {
       await setup();
       const before = sha(reference);

@@ -1133,6 +1133,20 @@ export const MIGRATIONS: readonly Migration[] = [
       BEGIN SELECT RAISE(ABORT, 'recording_removals : journal en ajout seul'); END;
     `,
   },
+  {
+    // Références vidéo (Profils → Références vidéo) : durée et dimensions lues À L'IMPORT par la
+    // sonde locale, pour la bibliothèque (cartes). Facultatives : les références existantes
+    // restent valides (NULL) et sont complétées à leur prochaine analyse. Aucune autre donnée
+    // n'est réécrite ; les fichiers d'une référence restent immuables.
+    version: 15,
+    name: 'style_reference_media',
+    sql: `
+      ALTER TABLE style_references ADD COLUMN duration_ms INTEGER
+        CHECK (duration_ms IS NULL OR duration_ms >= 0);
+      ALTER TABLE style_references ADD COLUMN width INTEGER CHECK (width IS NULL OR width > 0);
+      ALTER TABLE style_references ADD COLUMN height INTEGER CHECK (height IS NULL OR height > 0);
+    `,
+  },
 ];
 
 export function openDatabase(

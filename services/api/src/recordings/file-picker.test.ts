@@ -5,6 +5,8 @@ import {
   filterPickedPaths,
   parsePickerOutput,
   PICKER_SCRIPT,
+  REFERENCE_EXTENSIONS,
+  REFERENCE_PICKER_SCRIPT,
 } from './file-picker';
 
 describe('fenêtre native de sélection (Windows)', () => {
@@ -46,6 +48,22 @@ describe('fenêtre native de sélection (Windows)', () => {
     ]);
     expect(accepted).toEqual([`${abs}a.MKV`, `${abs}b.ts`]);
     expect(rejected.map((r) => r.fileName)).toEqual(['c.avi', 'sans-extension', 'relatif.mp4']);
+  });
+
+  it('variante des références : script constant limité à MP4, MOV, M4V', () => {
+    expect(REFERENCE_PICKER_SCRIPT).toContain('Importer des vidéos de référence');
+    expect(REFERENCE_PICKER_SCRIPT).toContain('Vidéos (MP4, MOV, M4V)|*.mp4;*.mov;*.m4v|');
+    expect(REFERENCE_PICKER_SCRIPT).not.toContain('*.mkv');
+    expect(REFERENCE_PICKER_SCRIPT).toContain('$dialog.Multiselect = $true');
+    const abs = process.platform === 'win32' ? 'C:\\v\\' : '/v/';
+    const { accepted, rejected } = filterPickedPaths(
+      [`${abs}a.mp4`, `${abs}b.MOV`, `${abs}c.mkv`],
+      REFERENCE_EXTENSIONS,
+    );
+    expect(accepted).toEqual([`${abs}a.mp4`, `${abs}b.MOV`]);
+    expect(rejected).toEqual([
+      { fileName: 'c.mkv', reason: 'format non pris en charge (.mkv) : MP4, MOV, M4V attendu' },
+    ]);
   });
 
   it('nom de fichier : chemins Windows et POSIX, sur toutes les plateformes', () => {
