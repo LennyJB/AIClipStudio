@@ -1142,6 +1142,8 @@ export const MIGRATIONS: readonly Migration[] = [
     // il ne s'applique alors qu'aux passages de jeu de CE jeu. Trois profils fournis (Valorant,
     // Fortnite, Minecraft), vides et non validés : rien ne change tant que le créateur ne valide
     // pas un style. Les profils existants restent généraux (NULL).
+    // Refus d'un brouillon : journal en ajout seul ; la version refusée reste conservée (les
+    // versions sont immuables) mais n'est plus proposée, et ne sert jamais de base.
     version: 15,
     name: 'style_reference_media_game_profiles',
     sql: `
@@ -1151,6 +1153,18 @@ export const MIGRATIONS: readonly Migration[] = [
         ('valorant', 'Valorant', '["gaming"]', 1, 'valorant'),
         ('fortnite', 'Fortnite', '["gaming"]', 1, 'fortnite'),
         ('minecraft', 'Minecraft', '["gaming"]', 1, 'minecraft');
+      CREATE TABLE style_profile_rejections (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        profile_id     TEXT NOT NULL,
+        version        INTEGER NOT NULL,
+        request_id     TEXT NOT NULL UNIQUE CHECK (length(request_id) BETWEEN 8 AND 100),
+        created_at     TEXT NOT NULL DEFAULT (${NOW}),
+        UNIQUE (profile_id, version),
+        FOREIGN KEY (profile_id, version)
+          REFERENCES style_profile_versions(profile_id, version) ON DELETE CASCADE
+      );
+      CREATE TRIGGER style_profile_rejections_append_only BEFORE UPDATE ON style_profile_rejections
+      BEGIN SELECT RAISE(ABORT, 'style_profile_rejections : journal en ajout seul'); END;
       ALTER TABLE style_references ADD COLUMN duration_ms INTEGER
         CHECK (duration_ms IS NULL OR duration_ms >= 0);
       ALTER TABLE style_references ADD COLUMN width INTEGER CHECK (width IS NULL OR width > 0);

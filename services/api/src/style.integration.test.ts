@@ -412,6 +412,81 @@ describe.skipIf(!enabled)(
       expect(JSON.parse(v1.features_json)['sous_titres.font']).toBeUndefined();
     });
 
+    it('refus d’un brouillon : jamais appliqué ni repris ; version validée intacte ; non reproposé à l’identique', async () => {
+      await setup();
+      const r = await importRef({ kind: 'edited', path: reference, profileId: 'valorant' });
+      await analyze(r.body.reference.id);
+      await call('PUT', '/api/style-profiles/valorant/draft', {
+        requestId: randomUUID(),
+        baseVersion: 0,
+        set: { 'sous_titres.font': 'Inter' },
+      });
+      await validate('valorant'); // v1 validée : réglage manuel seul
+      const l = await learn('valorant'); // v2 : brouillon appris (police manuelle conservée)
+      expect(l.body.draft.version).toBe(2);
+      expect(l.body.draft.features['sous_titres.font'].origin).toBe('manual');
+      const reqId = randomUUID();
+      // Seul le brouillon en attente peut être refusé.
+      expect(
+        (
+          await call('POST', '/api/style-profiles/valorant/reject', {
+            requestId: randomUUID(),
+            version: 1,
+          })
+        ).body.error.code,
+      ).toBe('PRECONDITION_FAILED');
+      const rej = await call('POST', '/api/style-profiles/valorant/reject', {
+        requestId: reqId,
+        version: 2,
+      });
+      expect(rej.status).toBe(200);
+      expect(rej.body).toMatchObject({
+        draft: null,
+        profile: { activeVersion: 1, draftPending: false, latestVersion: 2 },
+      });
+      expect(rej.body.versions.map((v: Json) => [v.version, v.validated, v.rejected])).toEqual([
+        [1, true, false],
+        [2, false, true],
+      ]);
+      // Rejeu idempotent ; identifiant réutilisé pour autre chose : refusé.
+      expect(
+        (
+          await call('POST', '/api/style-profiles/valorant/reject', {
+            requestId: reqId,
+            version: 2,
+          })
+        ).status,
+      ).toBe(200);
+      // Une version refusée ne peut pas être validée.
+      const v2 = db
+        .prepare(
+          "SELECT features_hash AS h FROM style_profile_versions WHERE profile_id='valorant' AND version=2",
+        )
+        .get() as { h: string };
+      expect(
+        (
+          await call('POST', '/api/style-profiles/valorant/validate', {
+            requestId: randomUUID(),
+            version: 2,
+            featuresHash: v2.h,
+          })
+        ).body.error.code,
+      ).toBe('PRECONDITION_FAILED');
+      // Réapprendre les mêmes observations : rien de nouveau n'est reproposé.
+      expect((await learn('valorant')).body).toMatchObject({ created: false, draft: null });
+      // Un réglage manuel part de la version validée, jamais du brouillon refusé.
+      const e = await editDraft('valorant', { 'audio.musicBed': 'discrete' });
+      expect(e.body.draft.version).toBe(3);
+      expect(e.body.draft.features['rythme.cutsPerMinute']).toBeUndefined();
+      expect(Object.keys(e.body.draft.features).sort()).toEqual([
+        'audio.musicBed',
+        'sous_titres.font',
+      ]);
+      expect(() => db.prepare('UPDATE style_profile_rejections SET version = 1').run()).toThrow(
+        /ajout seul/u,
+      );
+    });
+
     it('profils personnalisés : création, types, archivage ; types d’un profil fourni non modifiables', async () => {
       await setup();
       const c = await call('POST', '/api/style-profiles', {

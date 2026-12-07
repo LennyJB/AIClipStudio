@@ -103,6 +103,9 @@ export const EditDraftSchema = z
     clear: z.array(z.string()).max(64).default([]),
   })
   .strict();
+export const RejectSchema = z
+  .object({ requestId: RequestId, version: z.number().int().min(1) })
+  .strict();
 export const ValidateSchema = z
   .object({
     requestId: RequestId,
@@ -219,6 +222,12 @@ export class StyleService {
     return v ? this.repo.version(profileId, v.version) : null;
   }
 
+  /** Brouillon en attente : dernière version non refusée, si elle n'est pas la version validée. */
+  private pendingDraft(profileId: string, active: StyleVersionRow | null) {
+    const usable = this.repo.latestUsableVersion(profileId);
+    return usable && usable.version !== active?.version ? usable : null;
+  }
+
   private summary(p: StyleProfileRow) {
     const active = this.active(p.id);
     const latest = this.repo.latestVersion(p.id);
@@ -228,8 +237,8 @@ export class StyleService {
       activeVersion: active?.version ?? null,
       validatedAt: validation?.createdAt ?? null,
       latestVersion: latest?.version ?? null,
-      /** Un brouillon attend une validation (plus récent que la version validée). */
-      draftPending: latest !== null && latest.version !== (active?.version ?? null),
+      /** Un brouillon attend une validation (ni validé ni refusé). */
+      draftPending: this.pendingDraft(p.id, active) !== null,
       references: this.repo.listReferences().filter((r) => r.profileId === p.id).length,
       applications: this.repo.applicationCount(p.id),
     };
@@ -242,8 +251,8 @@ export class StyleService {
   profile(id: string) {
     const p = this.profileRow(id);
     const active = this.active(id);
-    const latest = this.repo.latestVersion(id);
-    const draft = latest && latest.version !== active?.version ? latest : null;
+    const draft = this.pendingDraft(id, active);
+    const rejected = this.repo.rejectedVersions(id);
     const changes = draft
       ? FEATURE_KEYS.filter(
           (k) =>
@@ -263,6 +272,7 @@ export class StyleService {
         basedOnVersion: v.basedOnVersion,
         createdAt: v.createdAt,
         validated: this.repo.validations(id).some((x) => x.version === v.version),
+        rejected: rejected.has(v.version),
       })),
       references: this.repo
         .listReferences()
@@ -385,11 +395,14 @@ export class StyleService {
         'Rien à apprendre : associez une référence analysée à ce profil, ou modifiez des clips de ce format dans l’éditeur',
       );
     }
-    const latest = this.repo.latestVersion(profileId);
+    // Base : dernière version non refusée (les valeurs manuelles y sont conservées). Un
+    // brouillon refusé n'est jamais repris ; s'il était identique, rien n'est reproposé.
+    const latest = this.repo.latestUsableVersion(profileId);
     const { features } = suggestFeatures(latest?.features ?? null, learnFeatures(observations));
     StyleFeaturesSchema.parse(features);
     const hash = featuresHash(features);
-    if (latest && latest.featuresHash === hash)
+    const newest = this.repo.latestVersion(profileId);
+    if ((latest && latest.featuresHash === hash) || newest?.featuresHash === hash)
       return { created: false, ...this.profile(profileId) };
     this.repo.insertVersion({
       profileId,
@@ -420,9 +433,11 @@ export class StyleService {
         details: { latestVersion: latest?.version ?? 0 },
       });
     }
+    // Les valeurs d'un brouillon refusé ne sont jamais reprises.
+    const base = this.repo.latestUsableVersion(profileId);
     let features: StyleFeatures;
     try {
-      features = editFeatures(latest?.features ?? {}, { set: b.set, clear: b.clear });
+      features = editFeatures(base?.features ?? {}, { set: b.set, clear: b.clear });
     } catch (err) {
       throw new AppError('VALIDATION_FAILED', err instanceof Error ? err.message : String(err));
     }
@@ -433,7 +448,7 @@ export class StyleService {
       features,
       featuresHash: featuresHash(features),
       origin: 'manual',
-      basedOnVersion: latest?.version ?? null,
+      basedOnVersion: base?.version ?? null,
       evidence: { set: Object.keys(b.set), clear: b.clear },
       requestId: b.requestId,
     });
@@ -456,6 +471,12 @@ export class StyleService {
     }
     const v = this.repo.version(profileId, b.version);
     if (!v) throw new AppError('NOT_FOUND', 'Version introuvable');
+    if (this.repo.rejectedVersions(profileId).has(v.version)) {
+      throw new AppError(
+        'PRECONDITION_FAILED',
+        'Cette version a été refusée : elle ne peut pas être validée',
+      );
+    }
     if (v.featuresHash !== b.featuresHash) {
       throw new AppError(
         'PRECONDITION_FAILED',
@@ -472,6 +493,31 @@ export class StyleService {
       requestId: b.requestId,
     });
     this.ctx.log.info({ profileId, version: v.version }, 'Profil de style validé');
+    return this.profile(profileId);
+  }
+
+  /**
+   * Refus explicite du brouillon en attente : il n'est ni appliqué ni repris ; la version
+   * validée (s'il y en a une) reste celle appliquée. Rien n'est effacé (journal en ajout seul).
+   */
+  reject(profileId: string, body: unknown) {
+    const b = parse(RejectSchema, body);
+    this.profileRow(profileId);
+    const replay = this.repo.rejectionByRequest(b.requestId);
+    if (replay) {
+      if (replay.profileId !== profileId || replay.version !== b.version)
+        throw new AppError('IDEMPOTENCY_MISMATCH', 'Identifiant déjà utilisé pour un autre refus');
+      return this.profile(profileId);
+    }
+    const draft = this.pendingDraft(profileId, this.active(profileId));
+    if (!draft || draft.version !== b.version) {
+      throw new AppError(
+        'PRECONDITION_FAILED',
+        'Seul le brouillon en attente peut être refusé : rechargez le profil',
+      );
+    }
+    this.repo.insertRejection({ profileId, version: b.version, requestId: b.requestId });
+    this.ctx.log.info({ profileId, version: b.version }, 'Brouillon de style refusé');
     return this.profile(profileId);
   }
 

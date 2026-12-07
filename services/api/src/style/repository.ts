@@ -218,6 +218,43 @@ export class StyleRepository {
         v.requestId,
       );
   }
+  /** Dernière version NON refusée (brouillon en attente ou version validée), base des éditions. */
+  latestUsableVersion(profileId: string): StyleVersionRow | null {
+    const r = this.db
+      .prepare(
+        `SELECT v.* FROM style_profile_versions v
+          WHERE v.profile_id = ? AND NOT EXISTS (
+            SELECT 1 FROM style_profile_rejections x
+             WHERE x.profile_id = v.profile_id AND x.version = v.version)
+          ORDER BY v.version DESC LIMIT 1`,
+      )
+      .get(profileId);
+    return r ? toVersion(r) : null;
+  }
+  rejectedVersions(profileId: string): Set<number> {
+    return new Set(
+      (
+        this.db
+          .prepare('SELECT version FROM style_profile_rejections WHERE profile_id = ?')
+          .all(profileId) as { version: number }[]
+      ).map((r) => r.version),
+    );
+  }
+  rejectionByRequest(requestId: string): { profileId: string; version: number } | null {
+    const r = this.db
+      .prepare(
+        'SELECT profile_id AS profileId, version FROM style_profile_rejections WHERE request_id = ?',
+      )
+      .get(requestId) as { profileId: string; version: number } | undefined;
+    return r ?? null;
+  }
+  insertRejection(v: { profileId: string; version: number; requestId: string }) {
+    this.db
+      .prepare(
+        'INSERT INTO style_profile_rejections (profile_id, version, request_id) VALUES (?, ?, ?)',
+      )
+      .run(v.profileId, v.version, v.requestId);
+  }
   latestValidation(profileId: string): StyleValidationRow | null {
     const r = this.db
       .prepare(

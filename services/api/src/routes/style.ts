@@ -44,6 +44,11 @@ export function registerStyleRoutes(app: FastifyInstance, services: Services) {
     style.validate(parse(ProfileParams, req.params).id, req.body ?? {}),
   );
 
+  /** Refus explicite du brouillon en attente (jamais appliqué, jamais repris). */
+  app.post('/api/style-profiles/:id/reject', async (req) =>
+    style.reject(parse(ProfileParams, req.params).id, req.body ?? {}),
+  );
+
   app.get('/api/style-references', async () => ({ references: style.listReferences() }));
   /**
    * Fenêtre NATIVE de sélection (mêmes protections que l'import d'enregistrements) : vidéos

@@ -65,5 +65,10 @@ describe('migration 15 : durée et dimensions des références, profils par jeu'
     expect(() =>
       db.prepare(`UPDATE style_references SET source_path = '/autre.mp4'`).run(),
     ).toThrow(/immuables/u);
+    // Refus : seulement d'une version existante, une fois.
+    const reject = db.prepare(
+      `INSERT INTO style_profile_rejections (profile_id, version, request_id) VALUES ('gaming', ?, ?)`,
+    );
+    expect(() => reject.run(1, 'req-00000001')).toThrow(/FOREIGN KEY/u);
   });
 });
