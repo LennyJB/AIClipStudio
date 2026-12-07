@@ -1,8 +1,10 @@
 /**
  * Application d'un profil stylistique VALIDÉ à un nouveau projet de clip (fonctions PURES).
  *
- *  - choix du profil selon le type de contenu du passage (étape 9) : profil du type exact, sinon
- *    profil « Mixte » (tout type) ; parmi plusieurs, le plus récemment validé ;
+ *  - choix du profil selon le type de contenu du passage (étape 9) : profil du JEU de
+ *    l'enregistrement pour un passage de jeu (Valorant, Fortnite…), sinon profil du type exact,
+ *    sinon profil « Mixte » (tout type) ; parmi plusieurs, le plus récemment validé. Un profil
+ *    propre à un jeu ne s'applique JAMAIS à un autre jeu ;
  *  - valeurs appliquées : seulement celles que le document sait représenter (style des
  *    sous-titres, disposition, hauteur de la facecam, mode, normalisation de la sonie). Le rythme,
  *    les zooms et les effets restent des REPÈRES affichés : ils ne sont jamais inventés dans le
@@ -20,6 +22,8 @@ export interface ValidatedProfileRef {
   contentTypes: readonly StyleTarget[];
   validatedAt: string;
   features: StyleFeatures;
+  /** Profil propre à un jeu (identifiant du profil de jeu) ; absent : tout jeu. */
+  gameId?: string | null;
 }
 
 /** Type de contenu majoritaire d'une plage (temps source) ; `unknown` si non établi. */
@@ -40,16 +44,25 @@ export function dominantContentType(
 export function selectProfile(
   profiles: readonly ValidatedProfileRef[],
   type: SegmentContentType,
+  gameId: string | null = null,
 ): ValidatedProfileRef | null {
   const newest = (xs: ValidatedProfileRef[]) =>
     xs.sort((a, b) =>
       a.validatedAt < b.validatedAt ? 1 : a.validatedAt > b.validatedAt ? -1 : 0,
     )[0] ?? null;
+  // Passage de jeu : le profil de CE jeu d'abord.
+  if (type === 'gaming' && gameId) {
+    const game = newest(
+      profiles.filter((p) => p.gameId === gameId && p.contentTypes.includes('gaming')),
+    );
+    if (game) return game;
+  }
+  const general = profiles.filter((p) => !p.gameId);
   if (type !== 'unknown') {
-    const exact = newest(profiles.filter((p) => p.contentTypes.includes(type)));
+    const exact = newest(general.filter((p) => p.contentTypes.includes(type)));
     if (exact) return exact;
   }
-  return newest(profiles.filter((p) => p.contentTypes.includes('mixed')));
+  return newest(general.filter((p) => p.contentTypes.includes('mixed')));
 }
 
 export interface ProjectStyleDefaults {

@@ -77,6 +77,26 @@ function createVideo(dir: string): string {
   return out;
 }
 
+/** Vidéo de référence montée (9:16) : 3 plans de couleurs (coupes nettes), 9 s, avec du son. */
+function createReference(dir: string): string {
+  const out = path.join(dir, 'reference-montage.mp4');
+  execFileSync(
+    FFMPEG,
+    [
+      ...['-v', 'error', '-y', '-nostdin'],
+      ...['-f', 'lavfi', '-i', 'color=c=red:s=180x320:r=30:d=3'],
+      ...['-f', 'lavfi', '-i', 'color=c=0x2060ff:s=180x320:r=30:d=3'],
+      ...['-f', 'lavfi', '-i', 'color=c=green:s=180x320:r=30:d=3'],
+      ...['-f', 'lavfi', '-i', 'sine=f=440:d=9:sample_rate=48000'],
+      ...['-filter_complex', '[0][1][2]concat=n=3:v=1:a=0[v]'],
+      ...['-map', '[v]', '-map', '3:a', '-c:v', 'libx264', '-preset', 'ultrafast'],
+      ...['-pix_fmt', 'yuv420p', '-c:a', 'aac', out],
+    ],
+    { stdio: 'ignore' },
+  );
+  return out;
+}
+
 async function main() {
   const storage = mkdtempSync(path.join(tmpdir(), 'acs-e2e-'));
   mkdirSync(path.join(storage, 'config'), { recursive: true });
@@ -153,7 +173,12 @@ async function main() {
   await services.runner.idle();
   writeFileSync(
     process.env.E2E_STATE ?? E2E.stateFile,
-    JSON.stringify({ projectId: project, recordingId: rec.id, proposalId: proposal.id }),
+    JSON.stringify({
+      projectId: project,
+      recordingId: rec.id,
+      proposalId: proposal.id,
+      referencePath: createReference(storage),
+    }),
   );
   await app.listen({ host: '127.0.0.1', port: E2E.apiPort });
   console.warn(`API e2e prête sur ${E2E.apiPort} (projet ${project})`);

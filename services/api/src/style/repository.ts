@@ -11,6 +11,8 @@ export interface StyleProfileRow {
   id: string;
   name: string;
   contentTypes: StyleTargetType[];
+  /** Profil propre à un jeu (migration 15) ; null : tout jeu. */
+  gameId: string | null;
   builtin: boolean;
   archived: boolean;
   createdAt: string;
@@ -55,6 +57,10 @@ export interface StyleReferenceRow {
   analysis: Record<string, unknown> | null;
   errorCode: string | null;
   errorMessage: string | null;
+  /** Lus par la sonde locale (migration 15) ; null pour une référence importée avant. */
+  durationMs: number | null;
+  width: number | null;
+  height: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -64,6 +70,7 @@ const toProfile = (r: any): StyleProfileRow => ({
   id: r.id,
   name: r.name,
   contentTypes: JSON.parse(r.content_types_json),
+  gameId: r.game_id ?? null,
   builtin: r.builtin === 1,
   archived: r.archived === 1,
   createdAt: r.created_at,
@@ -105,6 +112,9 @@ const toReference = (r: any): StyleReferenceRow => ({
   analysis: r.analysis_json ? JSON.parse(r.analysis_json) : null,
   errorCode: r.error_code,
   errorMessage: r.error_message,
+  durationMs: r.duration_ms ?? null,
+  width: r.width ?? null,
+  height: r.height ?? null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -121,8 +131,9 @@ export class StyleRepository {
     return this.db
       .prepare(
         `SELECT * FROM style_profiles ORDER BY builtin DESC,
-           CASE id WHEN 'gaming' THEN 1 WHEN 'just_chatting' THEN 2 WHEN 'reaction' THEN 3
-                   WHEN 'podcast' THEN 4 WHEN 'irl' THEN 5 WHEN 'mixed' THEN 6 ELSE 7 END,
+           CASE id WHEN 'gaming' THEN 1 WHEN 'valorant' THEN 2 WHEN 'fortnite' THEN 3
+                   WHEN 'minecraft' THEN 4 WHEN 'just_chatting' THEN 5 WHEN 'reaction' THEN 6
+                   WHEN 'podcast' THEN 7 WHEN 'irl' THEN 8 WHEN 'mixed' THEN 9 ELSE 10 END,
            created_at, id`,
       )
       .all()
@@ -132,10 +143,23 @@ export class StyleRepository {
     const r = this.db.prepare('SELECT * FROM style_profiles WHERE id = ?').get(id);
     return r ? toProfile(r) : null;
   }
-  insertProfile(p: { id: string; name: string; contentTypes: StyleTargetType[] }) {
+  insertProfile(p: {
+    id: string;
+    name: string;
+    contentTypes: StyleTargetType[];
+    gameId: string | null;
+  }) {
     this.db
-      .prepare('INSERT INTO style_profiles (id, name, content_types_json) VALUES (?, ?, ?)')
-      .run(p.id, p.name, JSON.stringify(p.contentTypes));
+      .prepare(
+        'INSERT INTO style_profiles (id, name, content_types_json, game_id) VALUES (?, ?, ?, ?)',
+      )
+      .run(p.id, p.name, JSON.stringify(p.contentTypes), p.gameId);
+  }
+  /** Jeu d'un enregistrement (profil de jeu choisi à l'import) ; null s'il est inconnu. */
+  recordingGame(recordingId: string): string | null {
+    const r = this.db.prepare('SELECT game_id FROM recordings WHERE id = ?').get(recordingId) as
+      { game_id: string } | undefined;
+    return r?.game_id ?? null;
   }
   updateProfile(
     id: string,
@@ -193,6 +217,43 @@ export class StyleRepository {
         JSON.stringify(v.evidence),
         v.requestId,
       );
+  }
+  /** Dernière version NON refusée (brouillon en attente ou version validée), base des éditions. */
+  latestUsableVersion(profileId: string): StyleVersionRow | null {
+    const r = this.db
+      .prepare(
+        `SELECT v.* FROM style_profile_versions v
+          WHERE v.profile_id = ? AND NOT EXISTS (
+            SELECT 1 FROM style_profile_rejections x
+             WHERE x.profile_id = v.profile_id AND x.version = v.version)
+          ORDER BY v.version DESC LIMIT 1`,
+      )
+      .get(profileId);
+    return r ? toVersion(r) : null;
+  }
+  rejectedVersions(profileId: string): Set<number> {
+    return new Set(
+      (
+        this.db
+          .prepare('SELECT version FROM style_profile_rejections WHERE profile_id = ?')
+          .all(profileId) as { version: number }[]
+      ).map((r) => r.version),
+    );
+  }
+  rejectionByRequest(requestId: string): { profileId: string; version: number } | null {
+    const r = this.db
+      .prepare(
+        'SELECT profile_id AS profileId, version FROM style_profile_rejections WHERE request_id = ?',
+      )
+      .get(requestId) as { profileId: string; version: number } | undefined;
+    return r ?? null;
+  }
+  insertRejection(v: { profileId: string; version: number; requestId: string }) {
+    this.db
+      .prepare(
+        'INSERT INTO style_profile_rejections (profile_id, version, request_id) VALUES (?, ?, ?)',
+      )
+      .run(v.profileId, v.version, v.requestId);
   }
   latestValidation(profileId: string): StyleValidationRow | null {
     const r = this.db
@@ -269,13 +330,17 @@ export class StyleRepository {
       | 'rawFingerprint'
       | 'contentType'
       | 'profileId'
+      | 'durationMs'
+      | 'width'
+      | 'height'
     >,
   ) {
     this.db
       .prepare(
         `INSERT INTO style_references
-           (id, kind, label, source_path, file_name, fingerprint, raw_path, raw_file_name, raw_fingerprint, content_type, profile_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, kind, label, source_path, file_name, fingerprint, raw_path, raw_file_name, raw_fingerprint, content_type, profile_id,
+            duration_ms, width, height)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         r.id,
@@ -289,7 +354,22 @@ export class StyleRepository {
         r.rawFingerprint,
         r.contentType,
         r.profileId,
+        r.durationMs,
+        r.width,
+        r.height,
       );
+  }
+  /** Complète durée et dimensions (références importées avant la migration 15). */
+  setReferenceMedia(
+    id: string,
+    m: { durationMs: number; width: number | null; height: number | null },
+  ) {
+    this.db
+      .prepare(
+        `UPDATE style_references SET duration_ms = ?, width = COALESCE(?, width), height = COALESCE(?, height),
+           updated_at = ${NOW} WHERE id = ?`,
+      )
+      .run(m.durationMs, m.width, m.height, id);
   }
   updateReference(
     id: string,

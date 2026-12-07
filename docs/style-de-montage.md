@@ -130,18 +130,21 @@ piste autorisée, et ne touche jamais aux règles d'export audio.
 
 ## API
 
-| Méthode              | Route                               | Rôle                                                                          |
-| -------------------- | ----------------------------------- | ----------------------------------------------------------------------------- |
-| GET                  | `/api/style/catalog`                | Caractéristiques, groupes, sources capables de les mesurer, limites           |
-| GET / POST           | `/api/style-profiles`               | Liste ; création d'un profil personnalisé `{ name, contentTypes }`            |
-| GET / PATCH          | `/api/style-profiles/:id`           | Détail (versions validée et brouillon, changements) ; nom, formats, archivage |
-| POST                 | `/api/style-profiles/:id/learn`     | Apprend un brouillon `{ requestId }`                                          |
-| PUT                  | `/api/style-profiles/:id/draft`     | Réglages manuels `{ requestId, baseVersion, set, clear }`                     |
-| POST                 | `/api/style-profiles/:id/validate`  | Validation `{ requestId, version, featuresHash }`                             |
-| GET / POST           | `/api/style-references`             | Liste ; import `{ kind: edited \| pair, path, rawPath?, profileId? }`         |
-| GET / PATCH / DELETE | `/api/style-references/:id`         | Détail ; association à un profil ; retrait de la fiche (fichier intact)       |
-| POST                 | `/api/style-references/:id/analyze` | Analyse locale (job `analyze_style_reference`, voie `heavy`)                  |
-| GET                  | `/api/clip-projects/:id/style`      | Style appliqué à un projet (profil, version, valeurs, repères)                |
+| Méthode              | Route                                 | Rôle                                                                          |
+| -------------------- | ------------------------------------- | ----------------------------------------------------------------------------- |
+| GET                  | `/api/style/catalog`                  | Caractéristiques, groupes, sources capables de les mesurer, limites           |
+| GET / POST           | `/api/style-profiles`                 | Liste ; création d'un profil personnalisé `{ name, contentTypes }`            |
+| GET / PATCH          | `/api/style-profiles/:id`             | Détail (versions validée et brouillon, changements) ; nom, formats, archivage |
+| POST                 | `/api/style-profiles/:id/learn`       | Apprend un brouillon `{ requestId }`                                          |
+| PUT                  | `/api/style-profiles/:id/draft`       | Réglages manuels `{ requestId, baseVersion, set, clear }`                     |
+| POST                 | `/api/style-profiles/:id/validate`    | Validation `{ requestId, version, featuresHash }`                             |
+| POST                 | `/api/style-profiles/:id/reject`      | Refus du brouillon en attente `{ requestId, version }`                        |
+| GET / POST           | `/api/style-references`               | Liste ; import `{ kind: edited \| pair, path, rawPath?, profileId? }`         |
+| GET / PATCH / DELETE | `/api/style-references/:id`           | Détail ; association à un profil ; retrait de la fiche (fichier intact)       |
+| POST                 | `/api/style-references/:id/analyze`   | Analyse locale (job `analyze_style_reference`, voie `heavy`)                  |
+| POST                 | `/api/style-references/pick-files`    | Explorateur natif `{ purpose: edited \| raw }` (MP4/MOV/M4V ou tout format)   |
+| GET                  | `/api/style-references/:id/thumbnail` | Miniature JPEG locale (cache régénérable dans `processing/`)                  |
+| GET                  | `/api/clip-projects/:id/style`        | Style appliqué à un projet (profil, version, valeurs, repères)                |
 
 Les fichiers de référence sont **seulement référencés** : chemin et empreinte, jamais copiés ni
 modifiés. Un fichier modifié depuis son import est refusé à l'analyse. L'API n'expose que le nom
@@ -158,3 +161,31 @@ du fichier, jamais son chemin.
 | Alignement                   | corrélation d'au moins 0,85, variation sonore d'au moins 2 dB |
 
 Votre correction reste la référence : réglez à la main ce qui ne vous convient pas.
+
+## Références vidéo et profils par jeu (migration 15)
+
+Écran **Profils de montage**, deux onglets :
+
+- **Références vidéo** : import de plusieurs MP4/MOV par l'explorateur Windows (ou d'une paire
+  montage + brut), cartes avec miniature, durée, dimensions, état (en attente, en cours,
+  terminée, erreur) et ce qui a été mesuré ; association à un profil, relance de l'analyse,
+  retrait après confirmation (le fichier n'est jamais touché). Hors Windows, le chemin se saisit.
+- **Profils** : profils par jeu (Valorant, Fortnite, Minecraft), par format et personnalisés,
+  avec un **résumé lisible** calculé localement (provenance réelle, valeurs, inconnues). Sans
+  référence analysée ni montage appris : « style inconnu », rien n'est supposé. Le brouillon se
+  valide, se modifie ou se **refuse**.
+
+Règles :
+
+- un profil de jeu ne s'applique qu'aux passages de jeu (type Gaming) des enregistrements de ce
+  jeu ; sinon le profil du format, puis Mixte. Jamais le style d'un autre jeu ;
+- une analyse ne modifie aucun profil : « Apprendre » crée un brouillon ; les valeurs manuelles
+  sont conservées ;
+- un brouillon refusé (journal en ajout seul) n'est ni appliqué, ni validable, ni repris comme
+  base ; réapprendre les mêmes observations ne le repropose pas ;
+- durée et dimensions sont lues à l'import ; les références plus anciennes sont complétées par
+  leur prochaine analyse.
+
+Limite connue : sous-titres, zooms, facecam et effets d'une référence ne sont pas mesurables
+localement. L'analyse visuelle par Claude (sur accord explicite, avec coût affiché) fera
+l'objet d'une PR dédiée.

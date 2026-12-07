@@ -243,16 +243,19 @@ describe.skipIf(!enabled)(
       db?.close();
     });
 
-    it('six profils fournis (aucun validé) ; catalogue honnête sur ce qui est mesurable', async () => {
+    it('profils fournis : six par format et trois par jeu (aucun validé) ; catalogue honnête sur ce qui est mesurable', async () => {
       await setup();
       const p = (await call('GET', '/api/style-profiles')).body.profiles;
-      expect(p.map((x: Json) => x.id)).toEqual([
-        'gaming',
-        'just_chatting',
-        'reaction',
-        'podcast',
-        'irl',
-        'mixed',
+      expect(p.map((x: Json) => [x.id, x.gameId])).toEqual([
+        ['gaming', null],
+        ['valorant', 'valorant'],
+        ['fortnite', 'fortnite'],
+        ['minecraft', 'minecraft'],
+        ['just_chatting', null],
+        ['reaction', null],
+        ['podcast', null],
+        ['irl', null],
+        ['mixed', null],
       ]);
       expect(p.every((x: Json) => x.activeVersion === null && x.builtin)).toBe(true);
       const c = (await call('GET', '/api/style/catalog')).body;
@@ -409,6 +412,81 @@ describe.skipIf(!enabled)(
       expect(JSON.parse(v1.features_json)['sous_titres.font']).toBeUndefined();
     });
 
+    it('refus d’un brouillon : jamais appliqué ni repris ; version validée intacte ; non reproposé à l’identique', async () => {
+      await setup();
+      const r = await importRef({ kind: 'edited', path: reference, profileId: 'valorant' });
+      await analyze(r.body.reference.id);
+      await call('PUT', '/api/style-profiles/valorant/draft', {
+        requestId: randomUUID(),
+        baseVersion: 0,
+        set: { 'sous_titres.font': 'Inter' },
+      });
+      await validate('valorant'); // v1 validée : réglage manuel seul
+      const l = await learn('valorant'); // v2 : brouillon appris (police manuelle conservée)
+      expect(l.body.draft.version).toBe(2);
+      expect(l.body.draft.features['sous_titres.font'].origin).toBe('manual');
+      const reqId = randomUUID();
+      // Seul le brouillon en attente peut être refusé.
+      expect(
+        (
+          await call('POST', '/api/style-profiles/valorant/reject', {
+            requestId: randomUUID(),
+            version: 1,
+          })
+        ).body.error.code,
+      ).toBe('PRECONDITION_FAILED');
+      const rej = await call('POST', '/api/style-profiles/valorant/reject', {
+        requestId: reqId,
+        version: 2,
+      });
+      expect(rej.status).toBe(200);
+      expect(rej.body).toMatchObject({
+        draft: null,
+        profile: { activeVersion: 1, draftPending: false, latestVersion: 2 },
+      });
+      expect(rej.body.versions.map((v: Json) => [v.version, v.validated, v.rejected])).toEqual([
+        [1, true, false],
+        [2, false, true],
+      ]);
+      // Rejeu idempotent ; identifiant réutilisé pour autre chose : refusé.
+      expect(
+        (
+          await call('POST', '/api/style-profiles/valorant/reject', {
+            requestId: reqId,
+            version: 2,
+          })
+        ).status,
+      ).toBe(200);
+      // Une version refusée ne peut pas être validée.
+      const v2 = db
+        .prepare(
+          "SELECT features_hash AS h FROM style_profile_versions WHERE profile_id='valorant' AND version=2",
+        )
+        .get() as { h: string };
+      expect(
+        (
+          await call('POST', '/api/style-profiles/valorant/validate', {
+            requestId: randomUUID(),
+            version: 2,
+            featuresHash: v2.h,
+          })
+        ).body.error.code,
+      ).toBe('PRECONDITION_FAILED');
+      // Réapprendre les mêmes observations : rien de nouveau n'est reproposé.
+      expect((await learn('valorant')).body).toMatchObject({ created: false, draft: null });
+      // Un réglage manuel part de la version validée, jamais du brouillon refusé.
+      const e = await editDraft('valorant', { 'audio.musicBed': 'discrete' });
+      expect(e.body.draft.version).toBe(3);
+      expect(e.body.draft.features['rythme.cutsPerMinute']).toBeUndefined();
+      expect(Object.keys(e.body.draft.features).sort()).toEqual([
+        'audio.musicBed',
+        'sous_titres.font',
+      ]);
+      expect(() => db.prepare('UPDATE style_profile_rejections SET version = 1').run()).toThrow(
+        /ajout seul/u,
+      );
+    });
+
     it('profils personnalisés : création, types, archivage ; types d’un profil fourni non modifiables', async () => {
       await setup();
       const c = await call('POST', '/api/style-profiles', {
@@ -504,6 +582,48 @@ describe.skipIf(!enabled)(
       });
     });
 
+    it('profils par jeu : un stream Valorant reçoit le profil Valorant, jamais celui de Fortnite', async () => {
+      const video = await setup();
+      for (const [id, font] of [
+        ['gaming', 'Montserrat ExtraBold'],
+        ['fortnite', 'Inter'],
+      ] as const) {
+        await call('PUT', `/api/style-profiles/${id}/draft`, {
+          requestId: randomUUID(),
+          baseVersion: 0,
+          set: { 'sous_titres.font': font },
+        });
+        await validate(id);
+      }
+      const { clip, rec } = await acceptedClip(video);
+      db.prepare(`UPDATE recordings SET game_id = 'valorant' WHERE id = ?`).run(rec.id);
+      // Seul Fortnite est validé parmi les jeux : le profil Gaming général s'applique.
+      const p1 = await createProject(clip.id);
+      expect(p1.body.document.captions.style.font).toBe('Montserrat ExtraBold');
+      expect(
+        (await call('GET', `/api/clip-projects/${p1.body.project.id}/style`)).body,
+      ).toMatchObject({ profileId: 'gaming' });
+      // Profil de jeu personnalisé : vérifié (jeu existant, passages de jeu seulement).
+      expect(
+        (await call('POST', '/api/style-profiles', { name: 'X', gameId: 'inconnu' })).status,
+      ).toBe(400);
+      expect(
+        (
+          await call('POST', '/api/style-profiles', {
+            name: 'X',
+            gameId: 'valorant',
+            contentTypes: ['podcast'],
+          })
+        ).status,
+      ).toBe(400);
+      const custom = await call('POST', '/api/style-profiles', {
+        name: 'Valorant (ranked)',
+        gameId: 'valorant',
+      });
+      expect(custom.status).toBe(201);
+      expect(custom.body.profile).toMatchObject({ gameId: 'valorant', contentTypes: ['gaming'] });
+    });
+
     it('apprentissage depuis l’éditeur : décisions du créateur proposées dans un brouillon, version validée intacte', async () => {
       const video = await setup();
       await call('PUT', '/api/style-profiles/gaming/draft', {
@@ -540,6 +660,75 @@ describe.skipIf(!enabled)(
       expect(l.body.draft.evidence.changedByCreator['sous_titres.uppercase']).toBe(1);
       expect(l.body.profile.activeVersion).toBe(1);
       expect(l.body.active.features['sous_titres.uppercase']).toBeUndefined();
+    });
+
+    it('bibliothèque : durée et dimensions lues à l’import ; miniature JPEG locale, en cache, régénérée si effacée', async () => {
+      await setup();
+      const before = sha(reference);
+      const r = await importRef({ kind: 'edited', path: reference, profileId: 'gaming' });
+      expect(r.body.reference).toMatchObject({ durationMs: 12_000, width: 180, height: 320 });
+      const id = r.body.reference.id;
+      const UI = { host: '127.0.0.1:5173', 'sec-fetch-site': 'same-origin' };
+      const get = () =>
+        app.inject({ method: 'GET', url: `/api/style-references/${id}/thumbnail`, headers: UI });
+      const t = await get();
+      expect(t.statusCode, t.body).toBe(200);
+      expect(t.headers['content-type']).toBe('image/jpeg');
+      expect(t.headers['x-content-type-options']).toBe('nosniff');
+      expect(t.rawPayload.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8])); // JPEG
+      const cached = path.join(config.paths.processing, 'style-references');
+      const { readdirSync, rmSync } = await import('node:fs');
+      const files = readdirSync(cached);
+      expect(files).toHaveLength(1);
+      expect(files[0]).toMatch(new RegExp(`^${id}-[0-9a-f]{16}-t1\\.jpg$`, 'u'));
+      // Image de 180×320 : largeur conservée (≤ 360 px), proportions intactes.
+      const probe = execFileSync(FFPROBE, [
+        ...['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height'],
+        ...['-of', 'csv=p=0', path.join(cached, files[0]!)],
+      ]).toString();
+      expect(probe.trim()).toBe('180,320');
+      // Effacée par le nettoyage : recréée à la demande.
+      rmSync(path.join(cached, files[0]!));
+      expect((await get()).statusCode).toBe(200);
+      // Requête d'une autre origine : refusée (mêmes protections que les médias de l'éditeur).
+      const cross = await app.inject({
+        method: 'GET',
+        url: `/api/style-references/${id}/thumbnail`,
+        headers: { ...UI, 'sec-fetch-site': 'cross-site' },
+      });
+      expect(cross.statusCode).toBe(403);
+      expect(sha(reference)).toBe(before);
+    });
+
+    it('référence d’avant la migration 15 (durée inconnue) : complétée par sa prochaine analyse', async () => {
+      await setup();
+      const r = await importRef({ kind: 'edited', path: reference });
+      const id = r.body.reference.id;
+      db.prepare(
+        'UPDATE style_references SET duration_ms = NULL, width = NULL, height = NULL WHERE id = ?',
+      ).run(id);
+      expect((await call('GET', `/api/style-references/${id}`)).body.reference).toMatchObject({
+        durationMs: null,
+        width: null,
+      });
+      const a = await analyze(id);
+      expect(a).toMatchObject({ durationMs: 12_000, width: 180, height: 320 });
+    });
+
+    it('miniature : fichier de référence introuvable → 404 explicite, rien d’inventé', async () => {
+      await setup();
+      const moved = path.join(dir, 'deplacee.mp4');
+      copyFileSync(reference, moved);
+      const r = await importRef({ kind: 'edited', path: moved });
+      const { rmSync } = await import('node:fs');
+      rmSync(moved);
+      const t = await app.inject({
+        method: 'GET',
+        url: `/api/style-references/${r.body.reference.id}/thumbnail`,
+        headers: { host: '127.0.0.1:5173', 'sec-fetch-site': 'same-origin' },
+      });
+      expect(t.statusCode).toBe(404);
+      expect(t.json().error.code).toBe('MEDIA_NOT_FOUND');
     });
 
     it('suppression d’une référence : seule la fiche disparaît, le fichier est intact', async () => {
