@@ -1,84 +1,74 @@
-import { useEffect, useState } from 'react';
-import { fetchHealth, type HealthResponse } from './api';
-import { JobsCenter } from './components/JobsCenter';
-import { Recordings } from './components/Recordings';
+import { useEffect } from 'react';
+import { HealthProvider, JobsProvider, RecordingsProvider, useRecordings } from './app/data';
+import { href, navigate, useRoute, type Route } from './app/router';
+import { Shell } from './app/Shell';
+import { WorkflowProvider } from './app/WorkflowContext';
 import { EditorPage } from './editor/EditorPage';
-import { LibraryPanel } from './library/LibraryPanel';
-import { StylePanel } from './style/StylePanel';
-
-/** Route de l'éditeur : `#/editeur/<projet>` (aucun routeur : un seul écran supplémentaire). */
-export function editorRoute(hash: string): string | null {
-  const m = /^#\/editeur\/([A-Za-z0-9_-]{1,100})$/u.exec(hash);
-  return m ? m[1]! : null;
-}
-
-function useHash() {
-  const [hash, setHash] = useState(() => window.location.hash);
-  useEffect(() => {
-    const on = () => setHash(window.location.hash);
-    window.addEventListener('hashchange', on);
-    return () => window.removeEventListener('hashchange', on);
-  }, []);
-  return hash;
-}
-
-type State =
-  { kind: 'loading' } | { kind: 'ok'; health: HealthResponse } | { kind: 'error'; message: string };
+import { Dashboard } from './pages/Dashboard';
+import { RecordingWorkspace } from './pages/RecordingWorkspace';
+import { Recordings } from './components/Recordings';
+import { JobsPage, LibraryPage, NotFound, ProfilesPage, SettingsPage } from './pages/SimplePages';
+import { ToastProvider } from './ui/components';
 
 export function App() {
-  const hash = useHash();
-  const editing = editorRoute(hash);
-  if (editing) {
-    return (
-      <main className="container editor-container">
-        <EditorPage key={editing} projectId={editing} onClose={() => (window.location.hash = '')} />
-      </main>
-    );
-  }
-  return <Home />;
+  return (
+    <HealthProvider>
+      <RecordingsProvider>
+        <JobsProvider>
+          <WorkflowProvider>
+            <ToastProvider>
+              <Routed />
+            </ToastProvider>
+          </WorkflowProvider>
+        </JobsProvider>
+      </RecordingsProvider>
+    </HealthProvider>
+  );
 }
 
-function Home() {
-  const [state, setState] = useState<State>({ kind: 'loading' });
-
+function Routed() {
+  const route = useRoute();
+  const { activeId, setActiveId } = useRecordings();
+  // Ouvrir un enregistrement le rend actif (barre latérale, barre supérieure).
+  const openId = route.page === 'recording' ? route.id : null;
   useEffect(() => {
-    const controller = new AbortController();
-    fetchHealth(controller.signal)
-      .then((health) => setState({ kind: 'ok', health }))
-      .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
-        setState({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-      });
-    return () => controller.abort();
-  }, []);
-
+    if (openId && openId !== activeId) setActiveId(openId);
+  }, [openId, activeId, setActiveId]);
   return (
-    <main className="container">
-      <h1>AI Clip Studio</h1>
-      <p className="subtitle">Import, transcription et préparation de l’analyse éditoriale</p>
-      <section className="card">
-        <h2>État du serveur</h2>
-        {state.kind === 'loading' && <p>Connexion à l’API…</p>}
-        {state.kind === 'error' && <p className="error">{state.message}</p>}
-        {state.kind === 'ok' && (
-          <ul>
-            <li>
-              API : {state.health.status} (v{state.health.version})
-            </li>
-            <li>Base de données : {state.health.database}</li>
-            <li>
-              Claude API :{' '}
-              {state.health.claudeConfigured
-                ? 'clé configurée'
-                : 'clé absente (requise à l’étape 4b ; la préparation locale n’en a pas besoin)'}
-            </li>
-          </ul>
-        )}
-      </section>
-      <JobsCenter />
-      <Recordings />
-      <LibraryPanel />
-      <StylePanel />
-    </main>
+    <Shell route={route}>
+      <Page route={route} />
+    </Shell>
   );
+}
+
+function Page({ route }: { route: Route }) {
+  const { activeId } = useRecordings();
+  switch (route.page) {
+    case 'dashboard':
+      return <Dashboard />;
+    case 'recordings':
+      return <Recordings />;
+    case 'recording':
+      return <RecordingWorkspace recordingId={route.id} step={route.step} />;
+    case 'editor':
+      return (
+        <EditorPage
+          key={route.projectId}
+          projectId={route.projectId}
+          onClose={() =>
+            navigate(activeId ? href.recording(activeId, 'montage') : href.dashboard())
+          }
+        />
+      );
+    case 'profiles':
+      return <ProfilesPage />;
+    case 'library':
+      return <LibraryPage />;
+    case 'jobs':
+      return <JobsPage />;
+    case 'settings':
+      return <SettingsPage />;
+    default:
+      return <NotFound />;
+  }
 }

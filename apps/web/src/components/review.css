@@ -1,21 +1,24 @@
-/* Onglets de la revue (provisoire : repris par la refonte de l'interface). */
+/* Revue des propositions : onglets « Clips » / « Moments secondaires ». */
 #revue [role='tablist'] {
-  display: flex;
-  gap: 0.4rem;
-  margin: 0.5rem 0;
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  margin: 0.25rem 0 0.75rem;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
 }
 #revue .tab {
-  border: 1px solid var(--neutral-bg);
+  border: none;
   background: transparent;
-  color: var(--text);
-  border-radius: 6px;
-  padding: 0.35rem 0.8rem;
-  font: inherit;
-  cursor: pointer;
+  color: var(--muted);
+  border-radius: var(--radius-sm);
+  padding: 0.3rem 0.85rem;
+  font-weight: 500;
 }
 #revue .tab.active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--on-accent);
+  background: var(--card);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
   font-weight: 600;
 }
