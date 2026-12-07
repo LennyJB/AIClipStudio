@@ -23,17 +23,12 @@ let app: FastifyInstance;
 let db: Db;
 
 /** Faux explorateur : renvoie les chemins prévus, compte les ouvertures. */
-function fakePicker(
-  paths: string[],
-  available = true,
-): FilePicker & { opened: number; purposes: string[] } {
+function fakePicker(paths: string[], available = true): FilePicker & { opened: number } {
   return {
     available,
     opened: 0,
-    purposes: [],
-    async pickVideos(purpose = 'recordings') {
+    async pickVideos() {
       this.opened += 1;
-      this.purposes.push(purpose);
       return paths;
     },
   };
@@ -89,29 +84,6 @@ describe.skipIf(!enabled)('Import par l’explorateur natif', () => {
     expect(picker.opened).toBe(1);
     // Rien n'est importé tant que l'interface ne le demande pas.
     expect(db.prepare('SELECT count(*) AS n FROM recordings').get()).toEqual({ n: 0 });
-  });
-
-  it('références vidéo : fenêtre MP4/MOV pour les montages, tous formats pour le brut d’une paire', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'acs-pick-ref-'));
-    const mp4 = path.join(dir, 'montage.mp4');
-    const picker = fakePicker([mp4, fx.obsMkv]);
-    await setup(picker);
-    const pickRef = (payload: string, headers: Record<string, string> = UI) =>
-      app.inject({ method: 'POST', url: '/api/style-references/pick-files', headers, payload });
-    const edited = (await pickRef('{"purpose":"edited"}')).json<{
-      files: { fileName: string }[];
-      rejected: { fileName: string }[];
-    }>();
-    expect(edited.files.map((f) => f.fileName)).toEqual(['montage.mp4']);
-    expect(edited.rejected.map((f) => f.fileName)).toEqual([path.basename(fx.obsMkv)]);
-    const rawPick = (await pickRef('{"purpose":"raw"}')).json<{ files: unknown[] }>();
-    expect(rawPick.files).toHaveLength(2);
-    expect(picker.purposes).toEqual(['references', 'recordings']);
-    // Mêmes protections que l'import d'enregistrements ; rien n'est importé.
-    expect((await pickRef('{}', { ...UI, 'sec-fetch-site': 'cross-site' })).statusCode).toBe(403);
-    expect((await pickRef('{"purpose":"autre"}')).statusCode).toBe(400);
-    expect(picker.opened).toBe(2);
-    expect(db.prepare('SELECT count(*) AS n FROM style_references').get()).toEqual({ n: 0 });
   });
 
   it('fenêtre fermée sans choix : « cancelled »', async () => {

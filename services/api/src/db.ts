@@ -1171,6 +1171,37 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE style_references ADD COLUMN height INTEGER CHECK (height IS NULL OR height > 0);
     `,
   },
+  {
+    // Références téléversées : la vidéo montée est COPIÉE dans le stockage géré
+    // (`source_storage = 'managed'`, `source_path` relatif au stockage) ; la vidéo brute est
+    // facultative, associable plus tard, éventuellement réduite à un extrait (début dans le brut
+    // d'origine et durée conservés). Les références importées avant restent « external »
+    // (fichier seulement référencé, jamais touché). La vidéo MONTÉE reste immuable ; la vidéo
+    // brute peut désormais être associée, remplacée ou retirée (la règle de l'étape 10, qui figeait
+    // aussi le brut, est resserrée sur la vidéo montée). Les versions de profil déjà apprises
+    // restent immuables : elles conservent leurs valeurs.
+    version: 16,
+    name: 'style_reference_managed_storage',
+    sql: `
+      ALTER TABLE style_references ADD COLUMN source_storage TEXT NOT NULL DEFAULT 'external'
+        CHECK (source_storage IN ('external','managed'));
+      ALTER TABLE style_references ADD COLUMN size_bytes INTEGER
+        CHECK (size_bytes IS NULL OR size_bytes >= 0);
+      ALTER TABLE style_references ADD COLUMN raw_storage TEXT
+        CHECK (raw_storage IS NULL OR raw_storage IN ('external','managed'));
+      ALTER TABLE style_references ADD COLUMN raw_size_bytes INTEGER
+        CHECK (raw_size_bytes IS NULL OR raw_size_bytes >= 0);
+      ALTER TABLE style_references ADD COLUMN raw_offset_ms INTEGER
+        CHECK (raw_offset_ms IS NULL OR raw_offset_ms >= 0);
+      ALTER TABLE style_references ADD COLUMN raw_duration_ms INTEGER
+        CHECK (raw_duration_ms IS NULL OR raw_duration_ms > 0);
+      UPDATE style_references SET raw_storage = 'external' WHERE raw_path IS NOT NULL;
+      DROP TRIGGER style_references_files_frozen;
+      CREATE TRIGGER style_references_edited_frozen BEFORE UPDATE OF
+        source_path, fingerprint, source_storage ON style_references
+      BEGIN SELECT RAISE(ABORT, 'style_references : vidéo montée d’une référence immuable'); END;
+    `,
+  },
 ];
 
 export function openDatabase(

@@ -15,8 +15,9 @@
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { access } from 'node:fs/promises';
+import { access, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
 import { z } from 'zod';
 import {
   FEATURE_KEYS,
@@ -51,12 +52,11 @@ import {
   scanAudioStyle,
   scanVideoStyle,
 } from '@acs/media';
-import { AppError } from '@acs/shared';
+import { AppError, SUPPORTED_EXTENSIONS } from '@acs/shared';
 import type { AnalysisService } from '../analysis/service';
 import type { EditService } from '../clips/edits';
 import type { AppContext } from '../context';
 import type { JobHandler, JobHandlerContext, JobRunner } from '../jobs/runner';
-import { validateSourcePath } from '../recordings/import';
 import type { JobDto } from '../recordings/repository';
 import {
   StyleRepository,
@@ -65,6 +65,12 @@ import {
   type StyleTargetType,
   type StyleVersionRow,
 } from './repository';
+import { checkUploadName, DISK_MARGIN_BYTES, ReferenceStore } from './reference-store';
+
+/** Vidéos montées acceptées en référence (le navigateur et le serveur filtrent pareil). */
+export const REFERENCE_EXTENSIONS = ['.mp4', '.mov', '.m4v'] as const;
+/** Vidéo brute d'une paire : tous les formats d'enregistrement pris en charge. */
+export const RAW_EXTENSIONS = SUPPORTED_EXTENSIONS;
 
 export const STYLE_ANALYZER_VERSION = 'style-v1';
 /** Version des miniatures de référence (incrémentée si leur rendu change : nouveau fichier). */
@@ -114,20 +120,28 @@ export const ValidateSchema = z
     featuresHash: z.string().length(64),
   })
   .strict();
-export const ImportReferenceSchema = z
+/** Paramètres d'un téléversement de vidéo montée (le corps est le fichier lui-même). */
+export const UploadReferenceQuery = z
   .object({
-    kind: z.enum(['edited', 'pair']),
-    /** Vidéo montée (chemin absolu local). */
-    path: z.string().min(1).max(4096),
-    /** Paire : vidéo brute correspondante. */
-    rawPath: z.string().min(1).max(4096).optional(),
+    name: z.string().min(1).max(200),
     label: z.string().trim().min(1).max(120).optional(),
-    profileId: z.string().min(1).max(64).nullable().optional(),
-    contentType: z.enum(TARGETS).nullable().optional(),
+    profileId: z.string().min(1).max(64).optional(),
   })
+  .strict();
+const Ms = z.coerce
+  .number()
+  .int()
+  .min(0)
+  .max(48 * 3600 * 1000);
+/** Vidéo brute : fichier entier, ou seulement l'extrait [startMs, endMs[ conservé. */
+export const UploadRawQuery = z
+  .object({ name: z.string().min(1).max(200), startMs: Ms.optional(), endMs: Ms.optional() })
   .strict()
-  .refine((b) => (b.kind === 'pair') === (b.rawPath !== undefined), {
-    message: 'une paire exige la vidéo brute (rawPath), une référence seule n’en a pas',
+  .refine((q) => (q.startMs === undefined) === (q.endMs === undefined), {
+    message: 'un extrait exige un début ET une fin',
+  })
+  .refine((q) => q.startMs === undefined || q.endMs! - q.startMs >= 1000, {
+    message: 'l’extrait doit durer au moins 1 s',
   });
 export const UpdateReferenceSchema = z
   .object({
@@ -166,6 +180,18 @@ export function publicReference(r: StyleReferenceRow) {
     label: r.label,
     fileName: r.fileName,
     rawFileName: r.rawFileName,
+    /** `managed` : copie téléversée dans le stockage ; `external` : ancien import par chemin. */
+    storage: r.sourceStorage,
+    sizeBytes: r.sizeBytes,
+    raw: r.rawPath
+      ? {
+          fileName: r.rawFileName,
+          storage: r.rawStorage,
+          sizeBytes: r.rawSizeBytes,
+          offsetMs: r.rawOffsetMs,
+          durationMs: r.rawDurationMs,
+        }
+      : null,
     contentType: r.contentType,
     profileId: r.profileId,
     status: r.status,
@@ -182,6 +208,7 @@ export function publicReference(r: StyleReferenceRow) {
 
 export class StyleService {
   readonly repo: StyleRepository;
+  readonly store: ReferenceStore;
 
   /** Miniatures en cours de génération : une seule extraction par fichier à la fois. */
   private readonly thumbnails = new Map<string, Promise<string>>();
@@ -193,9 +220,17 @@ export class StyleService {
     private readonly edits: () => EditService,
   ) {
     this.repo = new StyleRepository(ctx.db);
+    this.store = new ReferenceStore(
+      ctx.config.paths.storage,
+      ctx.config.tools.ffmpeg,
+      ctx.config.styleReferences.maxBytes,
+    );
   }
 
   recover(): number {
+    void this.store.cleanupIncoming().catch((err: unknown) => {
+      this.ctx.log.warn({ err }, 'Nettoyage des téléversements interrompus impossible');
+    });
     return this.repo.recoverStale();
   }
 
@@ -611,10 +646,15 @@ export class StyleService {
 
   /* ------------------------------ Références ------------------------------ */
 
+  /** Ligne de la référence, chemins des copies gérées RÉSOLUS dans le stockage. */
   private referenceRow(id: string): StyleReferenceRow {
     const r = this.repo.reference(id);
     if (!r) throw new AppError('NOT_FOUND', 'Référence introuvable');
-    return r;
+    return {
+      ...r,
+      sourcePath: r.sourceStorage === 'managed' ? this.store.abs(r.sourcePath) : r.sourcePath,
+      rawPath: r.rawPath && r.rawStorage === 'managed' ? this.store.abs(r.rawPath) : r.rawPath,
+    };
   }
 
   listReferences() {
@@ -625,52 +665,209 @@ export class StyleService {
     return publicReference(this.referenceRow(id));
   }
 
-  /** Importe une référence : fichiers seulement RÉFÉRENCÉS (jamais copiés ni modifiés). */
-  async importReference(body: unknown) {
-    const b = parse(ImportReferenceSchema, body);
-    if (b.profileId) this.profileRow(b.profileId);
-    const edited = await validateSourcePath(b.path);
-    const raw = b.rawPath ? await validateSourcePath(b.rawPath) : null;
-    if (raw && raw.path === edited.path) {
+  private async probeOrReject(file: string) {
+    try {
+      return await probeMedia(this.ctx.config.tools.ffprobe, file);
+    } catch (err) {
+      throw new AppError('MEDIA_UNSUPPORTED', 'Fichier illisible : ce n’est pas une vidéo valide', {
+        cause: err,
+      });
+    }
+  }
+
+  /**
+   * Téléverse une vidéo MONTÉE : copie reçue en flux dans le stockage géré (l'original de
+   * l'utilisateur n'est jamais touché), sondée, dédupliquée (même fichier déjà importé :
+   * renvoyé tel quel), puis enregistrée « en attente » d'analyse.
+   */
+  async uploadReference(
+    stream: Readable,
+    query: unknown,
+    declaredBytes: number | undefined,
+    signal?: AbortSignal,
+  ) {
+    let q: z.output<typeof UploadReferenceQuery>;
+    let name: string;
+    try {
+      q = parse(UploadReferenceQuery, query);
+      name = checkUploadName(q.name, REFERENCE_EXTENSIONS);
+      if (q.profileId) this.profileRow(q.profileId);
+    } catch (err) {
+      stream.resume();
+      throw err;
+    }
+    const ext = path.extname(name).toLowerCase();
+    const received = await this.store.receive(stream, declaredBytes, ext, signal);
+    let adopted = false;
+    try {
+      const info = await this.probeOrReject(received.file);
+      if (!info.video) {
+        throw new AppError('MEDIA_UNSUPPORTED', 'Ce fichier n’a pas de piste vidéo');
+      }
+      const fp = (await fingerprintFile(received.file)).hash;
+      const existing = this.repo.referenceByFingerprint(fp);
+      if (existing) return { created: false, reference: publicReference(existing) };
+      const id = randomUUID();
+      const rel = await this.store.adopt(received.file, id, 'edited', ext);
+      adopted = true;
+      this.repo.insertReference({
+        id,
+        kind: 'edited',
+        label: q.label ?? name.slice(0, 120),
+        sourcePath: rel,
+        fileName: name,
+        fingerprint: fp,
+        rawPath: null,
+        rawFileName: null,
+        rawFingerprint: null,
+        contentType: null,
+        profileId: q.profileId ?? null,
+        durationMs: info.durationSec ? Math.round(info.durationSec * 1000) : null,
+        width: info.video.width ?? null,
+        height: info.video.height ?? null,
+        sourceStorage: 'managed',
+        sizeBytes: received.sizeBytes,
+      });
+      this.ctx.log.info({ referenceId: id, sizeBytes: received.sizeBytes }, 'Référence téléversée');
+      return { created: true, reference: this.reference(id) };
+    } finally {
+      if (!adopted) await this.store.discard(received.file);
+    }
+  }
+
+  private assertIdle(r: StyleReferenceRow) {
+    if (r.status === 'analyzing') {
       throw new AppError(
-        'VALIDATION_FAILED',
-        'La vidéo brute et la vidéo montée doivent être deux fichiers différents',
+        'CONFLICT',
+        'Analyse en cours : attendez sa fin avant de modifier les fichiers',
       );
     }
-    const info = await probeMedia(this.ctx.config.tools.ffprobe, edited.path);
-    if (!info.video)
-      throw new AppError('MEDIA_UNSUPPORTED', 'La vidéo de référence n’a pas de piste vidéo');
-    if (raw) {
-      const rawInfo = await probeMedia(this.ctx.config.tools.ffprobe, raw.path);
-      if (!rawInfo.audioTracks.length || !info.audioTracks.length) {
+  }
+
+  /**
+   * Associe une vidéo BRUTE (facultative) à une référence montée : fichier entier, ou seulement
+   * l'extrait choisi (le reste n'est pas conservé). Remplace la vidéo brute précédente.
+   */
+  async attachRaw(
+    id: string,
+    stream: Readable,
+    query: unknown,
+    declaredBytes: number | undefined,
+    signal?: AbortSignal,
+  ) {
+    let q: z.output<typeof UploadRawQuery>;
+    let name: string;
+    let r: StyleReferenceRow;
+    try {
+      r = this.referenceRow(id);
+      this.assertIdle(r);
+      q = parse(UploadRawQuery, query);
+      name = checkUploadName(q.name, RAW_EXTENSIONS);
+      const edited = await this.probeOrReject(r.sourcePath).catch(() => {
+        throw new AppError('MEDIA_NOT_FOUND', 'Vidéo montée de la référence introuvable');
+      });
+      if (!edited.audioTracks.length) {
         throw new AppError(
           'MEDIA_UNSUPPORTED',
-          'Une paire exige du son dans les deux vidéos (l’alignement se fait sur le son)',
+          'La vidéo montée n’a pas de son : impossible de l’aligner sur une vidéo brute',
         );
       }
+    } catch (err) {
+      stream.resume();
+      throw err;
     }
-    const fp = (await fingerprintFile(edited.path)).hash;
-    const rawFp = raw ? (await fingerprintFile(raw.path)).hash : null;
-    const existing = this.repo.referenceByFiles(fp, rawFp);
-    if (existing) return { created: false, reference: publicReference(existing) };
-    const id = randomUUID();
-    this.repo.insertReference({
-      id,
-      kind: b.kind,
-      label: b.label ?? path.basename(edited.path),
-      sourcePath: edited.path,
-      fileName: path.basename(edited.path),
-      fingerprint: fp,
-      rawPath: raw?.path ?? null,
-      rawFileName: raw ? path.basename(raw.path) : null,
-      rawFingerprint: rawFp,
-      contentType: b.contentType ?? null,
-      profileId: b.profileId ?? null,
-      durationMs: info.durationSec ? Math.round(info.durationSec * 1000) : null,
-      width: info.video.width ?? null,
-      height: info.video.height ?? null,
-    });
-    return { created: true, reference: this.reference(id) };
+    const ext = path.extname(name).toLowerCase();
+    const received = await this.store.receive(stream, declaredBytes, ext, signal);
+    let kept: { file: string; sizeBytes: number } | null = null;
+    let adopted = false;
+    try {
+      const info = await this.probeOrReject(received.file);
+      if (!info.audioTracks.length) {
+        throw new AppError(
+          'MEDIA_UNSUPPORTED',
+          'La vidéo brute n’a pas de son : l’alignement avec le montage se fait sur le son',
+        );
+      }
+      const totalMs = Math.round((info.durationSec ?? 0) * 1000);
+      let offsetMs: number | null = null;
+      let durationMs: number | null = null;
+      if (q.startMs !== undefined && q.endMs !== undefined) {
+        if (totalMs && q.startMs >= totalMs - 1000) {
+          throw new AppError(
+            'VALIDATION_FAILED',
+            'Le début de l’extrait dépasse la fin de la vidéo brute',
+          );
+        }
+        const endMs = totalMs ? Math.min(q.endMs, totalMs) : q.endMs;
+        // Taille estimée de l'extrait (débit moyen) : vérifiée avant d'écrire.
+        if (totalMs) {
+          await this.store.assertSpace(
+            Math.ceil((received.sizeBytes * (endMs - q.startMs)) / totalMs),
+          );
+        }
+        kept = await this.store.excerpt(received.file, q.startMs, endMs, signal);
+        offsetMs = q.startMs;
+        durationMs = endMs - q.startMs;
+      } else {
+        kept = received;
+      }
+      const fp = (await fingerprintFile(kept.file)).hash;
+      if (fp === r.fingerprint) {
+        throw new AppError(
+          'VALIDATION_FAILED',
+          'La vidéo brute et la vidéo montée doivent être deux fichiers différents',
+        );
+      }
+      const rel = await this.store.adopt(kept.file, id, `raw-${randomUUID().slice(0, 8)}`, ext);
+      adopted = true;
+      const previous = this.repo.reference(id);
+      this.repo.setReferenceRaw(id, {
+        rel,
+        fileName: name,
+        fingerprint: fp,
+        sizeBytes: kept.sizeBytes,
+        offsetMs,
+        durationMs,
+      });
+      if (previous?.rawStorage === 'managed') await this.store.remove(previous.rawPath);
+      this.ctx.log.info(
+        { referenceId: id, sizeBytes: kept.sizeBytes, excerpt: offsetMs !== null },
+        'Vidéo brute associée à la référence',
+      );
+      return { reference: this.reference(id) };
+    } finally {
+      await this.store.discard(received.file);
+      if (kept && kept.file !== received.file && !adopted) await this.store.discard(kept.file);
+    }
+  }
+
+  /** Retire la vidéo brute (la référence montée est conservée). */
+  async removeRaw(id: string) {
+    const r = this.repo.reference(id);
+    if (!r) throw new AppError('NOT_FOUND', 'Référence introuvable');
+    this.assertIdle(r);
+    if (!r.rawPath) throw new AppError('NOT_FOUND', 'Aucune vidéo brute associée');
+    this.repo.setReferenceRaw(id, null);
+    // Copie gérée supprimée ; un ancien fichier seulement référencé n'est jamais touché.
+    if (r.rawStorage === 'managed') await this.store.remove(r.rawPath);
+    return { reference: this.reference(id) };
+  }
+
+  /** Espace occupé par les copies gérées, espace libre et plafond d'un téléversement. */
+  async storageUsage() {
+    const u = this.repo.managedUsage();
+    return {
+      editedBytes: u.editedBytes,
+      rawBytes: u.rawBytes,
+      totalBytes: u.editedBytes + u.rawBytes,
+      managedReferences: u.managed,
+      externalReferences: u.external,
+      freeBytes: await this.store.freeBytes(),
+      marginBytes: DISK_MARGIN_BYTES,
+      maxUploadBytes: this.store.maxBytes,
+      editedExtensions: REFERENCE_EXTENSIONS,
+      rawExtensions: RAW_EXTENSIONS,
+    };
   }
 
   /**
@@ -735,10 +932,21 @@ export class StyleService {
     return this.reference(id);
   }
 
-  /** Retire la référence de la bibliothèque (le fichier n'est jamais touché). */
-  deleteReference(id: string) {
-    this.referenceRow(id);
+  /**
+   * Retire la référence : ses COPIES gérées (montée, brute) et sa miniature sont supprimées ;
+   * un fichier seulement référencé (ancien import) et les originaux ne sont jamais touchés.
+   */
+  async deleteReference(id: string) {
+    const r = this.repo.reference(id);
+    if (!r) throw new AppError('NOT_FOUND', 'Référence introuvable');
+    this.assertIdle(r);
     this.repo.deleteReference(id);
+    if (r.sourceStorage === 'managed') await this.store.remove(r.sourcePath);
+    if (r.rawStorage === 'managed') await this.store.remove(r.rawPath);
+    const thumbs = path.join(this.ctx.config.paths.processing, 'style-references');
+    for (const f of await readdir(thumbs).catch(() => [] as string[])) {
+      if (f.startsWith(`${id}-`)) await rm(path.join(thumbs, f), { force: true });
+    }
   }
 
   analyzeReference(id: string): { job: JobDto; reference: ReturnType<typeof publicReference> } {
