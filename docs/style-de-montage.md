@@ -139,16 +139,19 @@ piste autorisée, et ne touche jamais aux règles d'export audio.
 | PUT                  | `/api/style-profiles/:id/draft`       | Réglages manuels `{ requestId, baseVersion, set, clear }`                     |
 | POST                 | `/api/style-profiles/:id/validate`    | Validation `{ requestId, version, featuresHash }`                             |
 | POST                 | `/api/style-profiles/:id/reject`      | Refus du brouillon en attente `{ requestId, version }`                        |
-| GET / POST           | `/api/style-references`               | Liste ; import `{ kind: edited \| pair, path, rawPath?, profileId? }`         |
-| GET / PATCH / DELETE | `/api/style-references/:id`           | Détail ; association à un profil ; retrait de la fiche (fichier intact)       |
+| GET                  | `/api/style-references`               | Liste                                                                         |
+| POST                 | `/api/style-references/upload`        | Téléversement d'une vidéo montée (corps brut, `?name=…&profileId=…`)          |
+| GET                  | `/api/style-references/storage`       | Espace occupé (montées, brutes), espace libre, plafond, formats acceptés      |
+| GET / PATCH / DELETE | `/api/style-references/:id`           | Détail ; association à un profil ; retrait (copies gérées supprimées)         |
+| PUT / DELETE         | `/api/style-references/:id/raw`       | Vidéo brute facultative (`?name=…[&startMs=…&endMs=…]`) ; retrait             |
 | POST                 | `/api/style-references/:id/analyze`   | Analyse locale (job `analyze_style_reference`, voie `heavy`)                  |
-| POST                 | `/api/style-references/pick-files`    | Explorateur natif `{ purpose: edited \| raw }` (MP4/MOV/M4V ou tout format)   |
 | GET                  | `/api/style-references/:id/thumbnail` | Miniature JPEG locale (cache régénérable dans `processing/`)                  |
 | GET                  | `/api/clip-projects/:id/style`        | Style appliqué à un projet (profil, version, valeurs, repères)                |
 
-Les fichiers de référence sont **seulement référencés** : chemin et empreinte, jamais copiés ni
-modifiés. Un fichier modifié depuis son import est refusé à l'analyse. L'API n'expose que le nom
-du fichier, jamais son chemin.
+Depuis la migration 16, les vidéos de référence sont **téléversées** depuis le navigateur et
+**copiées** dans `storage/style-references/` (voir plus bas). Les fichiers d'origine ne sont jamais
+modifiés ni supprimés. Une copie modifiée depuis son import est refusée à l'analyse. L'API n'expose
+que le nom du fichier, jamais un chemin.
 
 ## Seuils (prudents, non calibrés sur un grand corpus)
 
@@ -189,3 +192,56 @@ Règles :
 Limite connue : sous-titres, zooms, facecam et effets d'une référence ne sont pas mesurables
 localement. L'analyse visuelle par Claude (sur accord explicite, avec coût affiché) fera
 l'objet d'une PR dédiée.
+
+## Téléversement des références et vidéo brute facultative (migration 16)
+
+L'ancien import par chemin (saisie, ou explorateur natif Windows renvoyant un chemin) est
+**supprimé**. L'onglet **Références vidéo** propose un vrai sélecteur de fichiers du navigateur
+(`<input type="file" multiple>`, bouton « Parcourir les fichiers ») :
+
+- formats acceptés : MP4, MOV, M4V pour une vidéo montée ; MKV, MP4, MOV, M4V, TS pour une
+  vidéo brute. Le navigateur filtre, le serveur revérifie : extension, puis sonde FFprobe ;
+- noms et tailles affichés ; format, fichier vide, taille (`STYLE_REFERENCE_MAX_MB`, 8 Go par
+  défaut) et espace disque sont contrôlés **avant** l'envoi ; « Importer et analyser » reste
+  désactivé tant qu'aucun fichier valide n'est choisi ;
+- chaque fichier est envoyé à son tour, avec sa **progression** (octets envoyés), puis son
+  analyse locale est suivie jusqu'à la fin (progression du traitement) ; une erreur (format,
+  taille, espace disque, fichier illisible, doublon) est affichée pour CE fichier sans bloquer
+  les autres ; l'envoi peut être annulé ;
+- les analyses continuent sur le serveur si l'on change de page ; seul l'envoi a besoin de
+  l'onglet ouvert.
+
+Côté serveur (`services/api/src/style/reference-store.ts`) :
+
+- le corps (`application/octet-stream`, `Content-Length` obligatoire) est écrit **en flux** sur
+  le disque, jamais entièrement en mémoire (1,2 Go reçus en 2,4 s pour +3 Mo de mémoire dans le
+  test `style-upload-large.integration.test.ts`) ;
+- refus avant d'écrire si la taille dépasse le plafond (413 `FILE_TOO_LARGE`) ou si l'espace
+  libre ne laisse pas 512 Mo de marge (507 `DISK_SPACE_LOW`) ; un corps plus long ou plus court
+  que la taille annoncée est refusé ;
+- réception dans `style-references/incoming/` puis déplacement atomique ; un envoi interrompu
+  ou refusé ne laisse rien (les restes d'un arrêt brutal sont nettoyés au démarrage) ;
+- mêmes protections que l'import de la bibliothèque de médias : bouclage, `Host`, `Origin`,
+  `Sec-Fetch-Site`, requête préliminaire refusée ;
+- en base, la copie est désignée par un chemin **relatif** au stockage (`source_storage =
+'managed'`). Les références importées avant restent `external` : toujours analysées et
+  affichées, et leur fichier n'est jamais supprimé.
+
+Vidéo brute (**facultative**) :
+
+- associable à tout moment à une référence montée déjà importée (« Associer une vidéo brute »),
+  remplaçable, et **retirable sans toucher la référence montée** (la copie brute est supprimée,
+  la référence est ré-analysée seule) ;
+- pour un live de plusieurs Go, on peut ne garder qu'un **extrait** (début, fin) : le fichier
+  entier est transmis, puis seul l'extrait est conservé (copie des flux, sans ré-encodage) ; le
+  reste est effacé aussitôt. Le début de l'extrait et sa durée sont enregistrés ;
+- avec les deux vidéos, l'analyse locale compare montage et brut (plans retrouvés, coupes
+  éditoriales, part conservée) ; avec la seule vidéo montée, l'analyse se fait normalement ;
+- la vidéo montée d'une référence reste immuable (règle de la base resserrée en migration 16 :
+  seul le brut peut changer).
+
+Espace disque : la bibliothèque affiche l'espace occupé par les copies (montées, brutes) et
+l'espace libre. Retirer une référence supprime ses copies gérées et sa miniature.
+
+Aucune vidéo n'est envoyée à Claude. L'analyse visuelle par Claude (PR D) n'enverra que des
+images représentatives, après affichage du coût et accord explicite.

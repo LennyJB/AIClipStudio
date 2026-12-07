@@ -68,6 +68,14 @@ précédente tant que celle-ci n'est pas fusionnée ; aucune n'est fusionnée au
   - Aucune migration si la durée est lue depuis l'analyse ; sinon une **nouvelle** migration (jamais une ancienne modifiée).
 - Tests : unitaires (cartes, états, import multiple, refus d'écrasement des valeurs manuelles), intégration (miniature), E2E.
 
+### PR A2 — Téléversement des références et vidéo brute facultative — réalisée
+
+Demandée après la PR A : l'import par chemin (saisie ou explorateur natif) est remplacé par un
+vrai sélecteur de fichiers du navigateur. Les vidéos sont téléversées en flux et copiées dans
+le stockage d'AI Clip Studio, avec progression, contrôle de taille et d'espace disque. La vidéo
+brute devient facultative : associable plus tard, réductible à un extrait, retirable.
+Migration 16. Détails : `docs/style-de-montage.md`.
+
 ### PR B — Éditeur en 4 zones (sans changer le document)
 
 - **Barre supérieure** : nom du projet, retour aux projets, annuler/rétablir, version et état de sauvegarde, paramètres du projet (mode, normalisation), format affiché (9:16, seul format rendu), bouton « Exporter » visible (rendu existant).

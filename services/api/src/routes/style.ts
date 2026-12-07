@@ -1,14 +1,48 @@
 import { createReadStream } from 'node:fs';
-import type { FastifyInstance } from 'fastify';
+import type { Readable } from 'node:stream';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { AppError } from '@acs/shared';
 import { PROTECTED_HEADERS } from '../clips/media-access';
-import { fileNameOf, filterPickedPaths, REFERENCE_EXTENSIONS } from '../recordings/file-picker';
 import type { Services } from '../services';
 import { parse } from './validation';
 
 const ProfileParams = z.object({ id: z.string().min(1).max(64) });
 const UuidParams = z.object({ id: z.uuid() });
-const PickBody = z.object({ purpose: z.enum(['edited', 'raw']).default('edited') }).strict();
+
+function refusePreflight(_req: unknown, reply: FastifyReply) {
+  return reply
+    .status(403)
+    .headers(PROTECTED_HEADERS)
+    .send({ error: { code: 'FORBIDDEN', message: 'Accès refusé' } });
+}
+
+/**
+ * Corps d'un téléversement : `application/octet-stream` uniquement (une page d'une autre
+ * origine ne peut pas l'envoyer sans requête préliminaire, toujours refusée), lu EN FLUX.
+ * L'annulation côté navigateur (onglet fermé, bouton Annuler) interrompt la réception.
+ */
+function uploadBody(req: FastifyRequest) {
+  const type = String(req.headers['content-type'] ?? '')
+    .split(';')[0]!
+    .trim()
+    .toLowerCase();
+  if (type !== 'application/octet-stream') {
+    (req.body as Readable | undefined)?.resume?.();
+    throw new AppError('VALIDATION_FAILED', 'Corps attendu : application/octet-stream');
+  }
+  const ac = new AbortController();
+  req.raw.once('close', () => {
+    if (!req.raw.complete) ac.abort();
+  });
+  const length = Number(req.headers['content-length']);
+  return {
+    stream: req.body as Readable,
+    length:
+      req.headers['content-length'] !== undefined && Number.isFinite(length) ? length : undefined,
+    signal: ac.signal,
+  };
+}
 
 /**
  * Style de montage (étape 10) : catalogue, profils (versions, brouillons, validation), vidéos
@@ -16,8 +50,16 @@ const PickBody = z.object({ purpose: z.enum(['edited', 'raw']).default('edited')
  * externe ni ne transmet de vidéo.
  */
 export function registerStyleRoutes(app: FastifyInstance, services: Services) {
-  const { style, filePicker, editorMedia } = services;
+  const { style, editorMedia } = services;
   const access = editorMedia.access;
+  // Mêmes contrôles que l'import de la bibliothèque de médias (§5.2) : bouclage, Host,
+  // Origin, Sec-Fetch-Site. Aucun chemin ne vient de la requête.
+  const guard = (req: FastifyRequest) => {
+    access.assertLoopback(req);
+    access.assertHost(req);
+    access.assertMediaOrigin(req);
+    access.assertFetchSite(req);
+  };
 
   app.get('/api/style/catalog', async () => style.catalog());
 
@@ -50,29 +92,39 @@ export function registerStyleRoutes(app: FastifyInstance, services: Services) {
   );
 
   app.get('/api/style-references', async () => ({ references: style.listReferences() }));
+  /** Espace occupé par les copies gérées, espace libre et plafond d'un téléversement. */
+  app.get('/api/style-references/storage', async () => style.storageUsage());
   /**
-   * Fenêtre NATIVE de sélection (mêmes protections que l'import d'enregistrements) : vidéos
-   * montées en MP4/MOV/M4V, ou vidéo brute d'une paire (tous les formats pris en charge).
-   * Les fichiers restent référencés, jamais copiés.
+   * Téléversement d'une vidéo MONTÉE (`?name=…&profileId=…`) : copiée en flux dans le stockage
+   * géré ; l'original reste intact sur l'ordinateur de l'utilisateur.
    */
-  app.post('/api/style-references/pick-files', async (req) => {
-    access.checkTokenRequest(req);
-    const { purpose } = parse(PickBody, req.body ?? {});
-    const picked = await filePicker.pickVideos(purpose === 'edited' ? 'references' : 'recordings');
-    const { accepted, rejected } =
-      purpose === 'edited'
-        ? filterPickedPaths(picked, REFERENCE_EXTENSIONS)
-        : filterPickedPaths(picked);
-    return {
-      cancelled: picked.length === 0,
-      files: accepted.map((p) => ({ path: p, fileName: fileNameOf(p) })),
-      rejected,
-    };
+  app.post('/api/style-references/upload', async (req, reply) => {
+    guard(req);
+    const { stream, length, signal } = uploadBody(req);
+    const r = await style.uploadReference(stream, req.query ?? {}, length, signal);
+    return reply
+      .status(r.created ? 201 : 200)
+      .headers(PROTECTED_HEADERS)
+      .send(r);
   });
-  app.post('/api/style-references', async (req, reply) => {
-    const r = await style.importReference(req.body ?? {});
-    return reply.status(r.created ? 201 : 200).send(r);
+  app.options('/api/style-references/upload', refusePreflight);
+  /** Vidéo BRUTE facultative (`?name=…[&startMs=…&endMs=…]`) : associée ou remplacée. */
+  app.put('/api/style-references/:id/raw', async (req, reply) => {
+    guard(req);
+    const { id } = parse(UuidParams, req.params);
+    const { stream, length, signal } = uploadBody(req);
+    return reply
+      .headers(PROTECTED_HEADERS)
+      .send(await style.attachRaw(id, stream, req.query ?? {}, length, signal));
   });
+  /** Retire la vidéo brute ; la référence montée est conservée. */
+  app.delete('/api/style-references/:id/raw', async (req, reply) => {
+    guard(req);
+    return reply
+      .headers(PROTECTED_HEADERS)
+      .send(await style.removeRaw(parse(UuidParams, req.params).id));
+  });
+  app.options('/api/style-references/:id/raw', refusePreflight);
   app.get('/api/style-references/:id', async (req) => ({
     reference: style.reference(parse(UuidParams, req.params).id),
   }));
@@ -80,7 +132,7 @@ export function registerStyleRoutes(app: FastifyInstance, services: Services) {
     reference: style.updateReference(parse(UuidParams, req.params).id, req.body ?? {}),
   }));
   app.delete('/api/style-references/:id', async (req, reply) => {
-    style.deleteReference(parse(UuidParams, req.params).id);
+    await style.deleteReference(parse(UuidParams, req.params).id);
     return reply.status(204).send();
   });
   /** Miniature (JPEG local, mêmes protections que les médias de l'éditeur). */

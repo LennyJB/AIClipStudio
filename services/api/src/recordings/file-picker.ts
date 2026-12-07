@@ -14,70 +14,49 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { AppError, SUPPORTED_EXTENSIONS } from '@acs/shared';
 
-/**
- * Usage de la fenêtre : enregistrements (tous les formats pris en charge) ou vidéos de
- * référence montées (MP4, MOV, M4V : formats d'export des montages publiés).
- */
-export type PickPurpose = 'recordings' | 'references';
-
-/** Formats proposés pour une vidéo de référence montée (sous-ensemble des formats pris en charge). */
-export const REFERENCE_EXTENSIONS = ['.mp4', '.mov', '.m4v'] as const;
-
 export interface FilePicker {
   /** Vrai si une fenêtre de sélection native peut être ouverte sur cette machine. */
   readonly available: boolean;
   /** Ouvre la fenêtre et renvoie les chemins choisis ([] si l'utilisateur annule). */
-  pickVideos(purpose?: PickPurpose): Promise<string[]>;
+  pickVideos(): Promise<string[]>;
 }
 
 /** Délai maximal d'une sélection (la fenêtre est fermée au-delà). */
 export const PICKER_TIMEOUT_MS = 15 * 60_000;
 
-const patternsOf = (exts: readonly string[]) => exts.map((e) => `*${e}`).join(';');
-const labelsOf = (exts: readonly string[]) => exts.map((e) => e.slice(1).toUpperCase()).join(', ');
+const patterns = SUPPORTED_EXTENSIONS.map((e) => `*${e}`).join(';');
+const labels = SUPPORTED_EXTENSIONS.map((e) => e.slice(1).toUpperCase()).join(', ');
 
 /**
  * Script PowerShell CONSTANT. La fenêtre est rattachée à une fenêtre invisible « toujours au
  * premier plan » : sinon elle s'ouvrirait derrière le navigateur. Sortie : tableau JSON en UTF-8.
  */
-function pickerScript(title: string, exts: readonly string[]) {
-  return [
-    "$ErrorActionPreference = 'Stop'",
-    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-    'Add-Type -AssemblyName System.Windows.Forms',
-    '[System.Windows.Forms.Application]::EnableVisualStyles()',
-    '$owner = New-Object System.Windows.Forms.Form',
-    '$owner.TopMost = $true',
-    '$owner.ShowInTaskbar = $false',
-    '$owner.Opacity = 0',
-    "$owner.StartPosition = 'CenterScreen'",
-    '$owner.Show()',
-    '$owner.Activate()',
-    '$dialog = New-Object System.Windows.Forms.OpenFileDialog',
-    `$dialog.Title = '${title}'`,
-    `$dialog.Filter = 'Vidéos (${labelsOf(exts)})|${patternsOf(exts)}|Tous les fichiers (*.*)|*.*'`,
-    '$dialog.Multiselect = $true',
-    '$dialog.CheckFileExists = $true',
-    '$dialog.RestoreDirectory = $true',
-    '$result = $dialog.ShowDialog($owner)',
-    '$owner.Close()',
-    'if ($result -eq [System.Windows.Forms.DialogResult]::OK) {',
-    '  ConvertTo-Json -Compress -InputObject @($dialog.FileNames)',
-    '} else {',
-    "  '[]'",
-    '}',
-  ].join('\n');
-}
-
-export const PICKER_SCRIPT = pickerScript(
-  'AI Clip Studio - Importer des enregistrements',
-  SUPPORTED_EXTENSIONS,
-);
-/** Variante CONSTANTE pour les vidéos de référence montées. */
-export const REFERENCE_PICKER_SCRIPT = pickerScript(
-  'AI Clip Studio - Importer des vidéos de référence',
-  REFERENCE_EXTENSIONS,
-);
+export const PICKER_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+  'Add-Type -AssemblyName System.Windows.Forms',
+  '[System.Windows.Forms.Application]::EnableVisualStyles()',
+  '$owner = New-Object System.Windows.Forms.Form',
+  '$owner.TopMost = $true',
+  '$owner.ShowInTaskbar = $false',
+  '$owner.Opacity = 0',
+  "$owner.StartPosition = 'CenterScreen'",
+  '$owner.Show()',
+  '$owner.Activate()',
+  '$dialog = New-Object System.Windows.Forms.OpenFileDialog',
+  "$dialog.Title = 'AI Clip Studio - Importer des enregistrements'",
+  `$dialog.Filter = 'Vidéos (${labels})|${patterns}|Tous les fichiers (*.*)|*.*'`,
+  '$dialog.Multiselect = $true',
+  '$dialog.CheckFileExists = $true',
+  '$dialog.RestoreDirectory = $true',
+  '$result = $dialog.ShowDialog($owner)',
+  '$owner.Close()',
+  'if ($result -eq [System.Windows.Forms.DialogResult]::OK) {',
+  '  ConvertTo-Json -Compress -InputObject @($dialog.FileNames)',
+  '} else {',
+  "  '[]'",
+  '}',
+].join('\n');
 
 /** `-EncodedCommand` attend le script en UTF-16LE, encodé en base64. */
 export function encodePowerShell(script: string): string {
@@ -103,23 +82,19 @@ export function parsePickerOutput(stdout: string): string[] {
 export const fileNameOf = (p: string) => p.split(/[\\/]/u).pop() ?? p;
 
 /** Sépare les fichiers acceptés de ceux refusés (non absolus ou format non pris en charge). */
-export function filterPickedPaths(
-  paths: readonly string[],
-  extensions: readonly string[] = SUPPORTED_EXTENSIONS,
-): {
+export function filterPickedPaths(paths: readonly string[]): {
   accepted: string[];
   rejected: { fileName: string; reason: string }[];
 } {
-  const expected = labelsOf(extensions);
   const accepted: string[] = [];
   const rejected: { fileName: string; reason: string }[] = [];
   for (const p of [...new Set(paths)]) {
     // Format vérifié d'abord : c'est la raison la plus utile à afficher.
     const ext = path.extname(fileNameOf(p)).toLowerCase();
-    if (!extensions.includes(ext)) {
+    if (!(SUPPORTED_EXTENSIONS as readonly string[]).includes(ext)) {
       rejected.push({
         fileName: fileNameOf(p),
-        reason: `format non pris en charge (${ext || 'aucune extension'}) : ${expected} attendu`,
+        reason: `format non pris en charge (${ext || 'aucune extension'}) : ${labels} attendu`,
       });
     } else if (!path.isAbsolute(p)) {
       rejected.push({ fileName: fileNameOf(p), reason: 'chemin non absolu' });
@@ -135,7 +110,7 @@ export class WindowsFilePicker implements FilePicker {
 
   constructor(private readonly powershell = 'powershell.exe') {}
 
-  async pickVideos(purpose: PickPurpose = 'recordings'): Promise<string[]> {
+  async pickVideos(): Promise<string[]> {
     if (!this.available) {
       throw new AppError(
         'TOOL_MISSING',
@@ -146,15 +121,13 @@ export class WindowsFilePicker implements FilePicker {
     if (this.open) throw new AppError('CONFLICT', 'Une fenêtre de sélection est déjà ouverte');
     this.open = true;
     try {
-      return parsePickerOutput(
-        await this.run(purpose === 'references' ? REFERENCE_PICKER_SCRIPT : PICKER_SCRIPT),
-      );
+      return parsePickerOutput(await this.run());
     } finally {
       this.open = false;
     }
   }
 
-  private run(script: string): Promise<string> {
+  private run(): Promise<string> {
     return new Promise((resolve, reject) => {
       const child = spawn(
         this.powershell,
@@ -165,7 +138,7 @@ export class WindowsFilePicker implements FilePicker {
           '-ExecutionPolicy',
           'Bypass',
           '-EncodedCommand',
-          encodePowerShell(script),
+          encodePowerShell(PICKER_SCRIPT),
         ],
         { windowsHide: true, shell: false },
       );

@@ -1,5 +1,6 @@
 /** Client de l'API « style de montage » (étape 10). */
 import { getJson, send, type Job } from '../api';
+import { uploadFile, type UploadProgress } from './upload';
 
 export type StyleSource = 'reference' | 'pair' | 'editor';
 export type Scalar = number | boolean | string;
@@ -75,14 +76,34 @@ export interface StyleReference {
   durationMs: number | null;
   width: number | null;
   height: number | null;
+  /** `managed` : copie téléversée dans le stockage ; `external` : ancien import par chemin. */
+  storage?: 'managed' | 'external';
+  sizeBytes?: number | null;
+  /** Vidéo brute facultative (fichier entier, ou extrait conservé). */
+  raw?: {
+    fileName: string | null;
+    storage: 'managed' | 'external' | null;
+    sizeBytes: number | null;
+    offsetMs: number | null;
+    durationMs: number | null;
+  } | null;
   createdAt?: string;
 }
 
-export interface PickedFiles {
-  cancelled: boolean;
-  files: { path: string; fileName: string }[];
-  rejected: { fileName: string; reason: string }[];
+export interface ReferenceStorage {
+  editedBytes: number;
+  rawBytes: number;
+  totalBytes: number;
+  managedReferences: number;
+  externalReferences: number;
+  freeBytes: number | null;
+  marginBytes: number;
+  maxUploadBytes: number;
+  editedExtensions: string[];
+  rawExtensions: string[];
 }
+
+type UploadOpts = { onProgress?: (p: UploadProgress) => void; signal?: AbortSignal };
 
 export interface ProfileDetail {
   profile: ProfileSummary;
@@ -131,20 +152,40 @@ export const styleApi = {
     ),
   games: () => getJson<{ games: string[] }>('/api/games'),
   references: () => getJson<{ references: StyleReference[] }>('/api/style-references'),
-  /** Fenêtre native : vidéos montées (MP4/MOV/M4V) ou vidéo brute d'une paire. */
-  pickFiles: (purpose: 'edited' | 'raw') =>
-    getJson<PickedFiles>('/api/style-references/pick-files', send('POST', { purpose })),
+  storage: () => getJson<ReferenceStorage>('/api/style-references/storage'),
   thumbnailUrl: (id: string) => `/api/style-references/${id}/thumbnail`,
-  importReference: (body: {
-    kind: 'edited' | 'pair';
-    path: string;
-    rawPath?: string;
-    profileId?: string | null;
-  }) =>
-    getJson<{ created: boolean; reference: StyleReference }>(
-      '/api/style-references',
-      send('POST', body),
-    ),
+  /** Téléverse une vidéo MONTÉE (copiée dans le stockage d'AI Clip Studio). */
+  uploadReference: (file: File, profileId: string | null, opts: UploadOpts = {}) => {
+    const q = new URLSearchParams({ name: file.name });
+    if (profileId) q.set('profileId', profileId);
+    return uploadFile<{ created: boolean; reference: StyleReference }>(
+      `/api/style-references/upload?${q.toString()}`,
+      file,
+      opts,
+    );
+  },
+  /** Associe (ou remplace) la vidéo BRUTE : fichier entier, ou extrait [startMs, endMs[. */
+  attachRaw: (
+    id: string,
+    file: File,
+    excerpt: { startMs: number; endMs: number } | null,
+    opts: UploadOpts = {},
+  ) => {
+    const q = new URLSearchParams({ name: file.name });
+    if (excerpt) {
+      q.set('startMs', String(excerpt.startMs));
+      q.set('endMs', String(excerpt.endMs));
+    }
+    return uploadFile<{ reference: StyleReference }>(
+      `/api/style-references/${id}/raw?${q.toString()}`,
+      file,
+      { ...opts, method: 'PUT' },
+    );
+  },
+  removeRaw: (id: string) =>
+    getJson<{ reference: StyleReference }>(`/api/style-references/${id}/raw`, {
+      method: 'DELETE',
+    }),
   updateReference: (id: string, body: { profileId: string | null }) =>
     getJson<{ reference: StyleReference }>(`/api/style-references/${id}`, {
       method: 'PATCH',

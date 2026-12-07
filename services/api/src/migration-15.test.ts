@@ -64,7 +64,7 @@ describe('migration 15 : durée et dimensions des références, profils par jeu'
     expect(() => db.prepare('UPDATE style_references SET width = 0').run()).toThrow(/CHECK/u);
     expect(() =>
       db.prepare(`UPDATE style_references SET source_path = '/autre.mp4'`).run(),
-    ).toThrow(/immuables/u);
+    ).toThrow(/immuable/u);
     // Refus : seulement d'une version existante, une fois.
     const reject = db.prepare(
       `INSERT INTO style_profile_rejections (profile_id, version, request_id) VALUES ('gaming', ?, ?)`,
