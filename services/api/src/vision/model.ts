@@ -78,7 +78,10 @@ export const VISION_PROMPTS: readonly { label: VisionLabel; text: string }[] = [
   { label: 'just_chatting', text: 'a webcam view of a person in their room with a chat overlay' },
   // Réaction : l'ÉCRAN montre une vidéo (lecteur, navigateur) ; une simple webcam n'en est pas une.
   { label: 'reaction', text: 'a web browser showing a video being watched' },
-  { label: 'reaction', text: 'a YouTube video player filling the screen with a small webcam in the corner' },
+  {
+    label: 'reaction',
+    text: 'a YouTube video player filling the screen with a small webcam in the corner',
+  },
   { label: 'podcast', text: 'a podcast recording with people and microphones' },
   { label: 'podcast', text: 'two people talking at a table with microphones' },
   { label: 'irl', text: 'an outdoor street scene filmed with a phone' },
