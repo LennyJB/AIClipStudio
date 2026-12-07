@@ -243,16 +243,19 @@ describe.skipIf(!enabled)(
       db?.close();
     });
 
-    it('six profils fournis (aucun validé) ; catalogue honnête sur ce qui est mesurable', async () => {
+    it('profils fournis : six par format et trois par jeu (aucun validé) ; catalogue honnête sur ce qui est mesurable', async () => {
       await setup();
       const p = (await call('GET', '/api/style-profiles')).body.profiles;
-      expect(p.map((x: Json) => x.id)).toEqual([
-        'gaming',
-        'just_chatting',
-        'reaction',
-        'podcast',
-        'irl',
-        'mixed',
+      expect(p.map((x: Json) => [x.id, x.gameId])).toEqual([
+        ['gaming', null],
+        ['valorant', 'valorant'],
+        ['fortnite', 'fortnite'],
+        ['minecraft', 'minecraft'],
+        ['just_chatting', null],
+        ['reaction', null],
+        ['podcast', null],
+        ['irl', null],
+        ['mixed', null],
       ]);
       expect(p.every((x: Json) => x.activeVersion === null && x.builtin)).toBe(true);
       const c = (await call('GET', '/api/style/catalog')).body;
@@ -502,6 +505,48 @@ describe.skipIf(!enabled)(
         profileId: 'just_chatting',
         contentType: 'just_chatting',
       });
+    });
+
+    it('profils par jeu : un stream Valorant reçoit le profil Valorant, jamais celui de Fortnite', async () => {
+      const video = await setup();
+      for (const [id, font] of [
+        ['gaming', 'Montserrat ExtraBold'],
+        ['fortnite', 'Inter'],
+      ] as const) {
+        await call('PUT', `/api/style-profiles/${id}/draft`, {
+          requestId: randomUUID(),
+          baseVersion: 0,
+          set: { 'sous_titres.font': font },
+        });
+        await validate(id);
+      }
+      const { clip, rec } = await acceptedClip(video);
+      db.prepare(`UPDATE recordings SET game_id = 'valorant' WHERE id = ?`).run(rec.id);
+      // Seul Fortnite est validé parmi les jeux : le profil Gaming général s'applique.
+      const p1 = await createProject(clip.id);
+      expect(p1.body.document.captions.style.font).toBe('Montserrat ExtraBold');
+      expect(
+        (await call('GET', `/api/clip-projects/${p1.body.project.id}/style`)).body,
+      ).toMatchObject({ profileId: 'gaming' });
+      // Profil de jeu personnalisé : vérifié (jeu existant, passages de jeu seulement).
+      expect(
+        (await call('POST', '/api/style-profiles', { name: 'X', gameId: 'inconnu' })).status,
+      ).toBe(400);
+      expect(
+        (
+          await call('POST', '/api/style-profiles', {
+            name: 'X',
+            gameId: 'valorant',
+            contentTypes: ['podcast'],
+          })
+        ).status,
+      ).toBe(400);
+      const custom = await call('POST', '/api/style-profiles', {
+        name: 'Valorant (ranked)',
+        gameId: 'valorant',
+      });
+      expect(custom.status).toBe(201);
+      expect(custom.body.profile).toMatchObject({ gameId: 'valorant', contentTypes: ['gaming'] });
     });
 
     it('apprentissage depuis l’éditeur : décisions du créateur proposées dans un brouillon, version validée intacte', async () => {

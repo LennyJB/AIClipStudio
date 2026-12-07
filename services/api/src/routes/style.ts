@@ -23,7 +23,7 @@ export function registerStyleRoutes(app: FastifyInstance, services: Services) {
 
   app.get('/api/style-profiles', async () => ({ profiles: style.listProfiles() }));
   app.post('/api/style-profiles', async (req, reply) =>
-    reply.status(201).send(style.createProfile(req.body ?? {})),
+    reply.status(201).send(await style.createProfile(req.body ?? {})),
   );
   app.get('/api/style-profiles/:id', async (req) =>
     style.profile(parse(ProfileParams, req.params).id),

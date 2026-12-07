@@ -11,6 +11,8 @@ export interface StyleProfileRow {
   id: string;
   name: string;
   contentTypes: StyleTargetType[];
+  /** Profil propre à un jeu (migration 15) ; null : tout jeu. */
+  gameId: string | null;
   builtin: boolean;
   archived: boolean;
   createdAt: string;
@@ -68,6 +70,7 @@ const toProfile = (r: any): StyleProfileRow => ({
   id: r.id,
   name: r.name,
   contentTypes: JSON.parse(r.content_types_json),
+  gameId: r.game_id ?? null,
   builtin: r.builtin === 1,
   archived: r.archived === 1,
   createdAt: r.created_at,
@@ -128,8 +131,9 @@ export class StyleRepository {
     return this.db
       .prepare(
         `SELECT * FROM style_profiles ORDER BY builtin DESC,
-           CASE id WHEN 'gaming' THEN 1 WHEN 'just_chatting' THEN 2 WHEN 'reaction' THEN 3
-                   WHEN 'podcast' THEN 4 WHEN 'irl' THEN 5 WHEN 'mixed' THEN 6 ELSE 7 END,
+           CASE id WHEN 'gaming' THEN 1 WHEN 'valorant' THEN 2 WHEN 'fortnite' THEN 3
+                   WHEN 'minecraft' THEN 4 WHEN 'just_chatting' THEN 5 WHEN 'reaction' THEN 6
+                   WHEN 'podcast' THEN 7 WHEN 'irl' THEN 8 WHEN 'mixed' THEN 9 ELSE 10 END,
            created_at, id`,
       )
       .all()
@@ -139,10 +143,23 @@ export class StyleRepository {
     const r = this.db.prepare('SELECT * FROM style_profiles WHERE id = ?').get(id);
     return r ? toProfile(r) : null;
   }
-  insertProfile(p: { id: string; name: string; contentTypes: StyleTargetType[] }) {
+  insertProfile(p: {
+    id: string;
+    name: string;
+    contentTypes: StyleTargetType[];
+    gameId: string | null;
+  }) {
     this.db
-      .prepare('INSERT INTO style_profiles (id, name, content_types_json) VALUES (?, ?, ?)')
-      .run(p.id, p.name, JSON.stringify(p.contentTypes));
+      .prepare(
+        'INSERT INTO style_profiles (id, name, content_types_json, game_id) VALUES (?, ?, ?, ?)',
+      )
+      .run(p.id, p.name, JSON.stringify(p.contentTypes), p.gameId);
+  }
+  /** Jeu d'un enregistrement (profil de jeu choisi à l'import) ; null s'il est inconnu. */
+  recordingGame(recordingId: string): string | null {
+    const r = this.db.prepare('SELECT game_id FROM recordings WHERE id = ?').get(recordingId) as
+      { game_id: string } | undefined;
+    return r?.game_id ?? null;
   }
   updateProfile(
     id: string,

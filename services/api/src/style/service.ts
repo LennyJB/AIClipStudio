@@ -42,7 +42,7 @@ import {
   type StyleObservation,
   type ValidatedProfileRef,
 } from '@acs/style';
-import { stableHash } from '@acs/editorial';
+import { loadGameProfile, stableHash } from '@acs/editorial';
 import {
   audioEnvelope,
   extractFrame,
@@ -78,6 +78,12 @@ export const CreateProfileSchema = z
   .object({
     name: z.string().trim().min(1).max(80),
     contentTypes: z.array(z.enum(TARGETS)).max(6).default([]),
+    /** Profil propre à un jeu (profil de jeu existant) : s'applique à ses passages de jeu. */
+    gameId: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{0,63}$/u)
+      .nullable()
+      .optional(),
   })
   .strict();
 export const UpdateProfileSchema = z
@@ -265,10 +271,28 @@ export class StyleService {
     };
   }
 
-  createProfile(body: unknown) {
+  async createProfile(body: unknown) {
     const b = parse(CreateProfileSchema, body);
+    const gameId = b.gameId ?? null;
+    if (gameId) {
+      // Le jeu doit exister (profils de jeu du projet) ; un profil de jeu sert ses passages de jeu.
+      await loadGameProfile(this.ctx.config.paths.profiles, gameId).catch(() => {
+        throw new AppError('VALIDATION_FAILED', `Jeu inconnu : ${gameId}`);
+      });
+      if (b.contentTypes.some((t) => t !== 'gaming')) {
+        throw new AppError(
+          'VALIDATION_FAILED',
+          'Un profil propre à un jeu ne s’applique qu’aux passages de jeu (type Gaming)',
+        );
+      }
+    }
     const id = randomUUID();
-    this.repo.insertProfile({ id, name: b.name, contentTypes: b.contentTypes });
+    this.repo.insertProfile({
+      id,
+      name: b.name,
+      contentTypes: gameId ? ['gaming'] : b.contentTypes,
+      gameId,
+    });
     return this.profile(id);
   }
 
@@ -328,8 +352,10 @@ export class StyleService {
         continue; // journal illisible : ignoré, jamais inventé
       }
       const type = await this.contentTypeOf(pr.recordingId, head.origin.proposalBounds);
-      const matches =
-        p.contentTypes.includes('mixed') || p.contentTypes.includes(type as StyleTargetType);
+      // Profil de jeu : seulement les passages de jeu des enregistrements de CE jeu.
+      const matches = p.gameId
+        ? type === 'gaming' && this.repo.recordingGame(pr.recordingId) === p.gameId
+        : p.contentTypes.includes('mixed') || p.contentTypes.includes(type as StyleTargetType);
       if (!matches) continue;
       const o = editorObservation(pr.projectId, head, initial);
       observations.push({ source: o.source, sourceId: o.sourceId, values: o.values });
@@ -476,6 +502,7 @@ export class StyleService {
           contentTypes: p.contentTypes,
           validatedAt: val.createdAt,
           features: v.features,
+          gameId: p.gameId,
         });
       }
     }
@@ -499,7 +526,7 @@ export class StyleService {
     const profiles = this.validatedProfiles();
     if (!profiles.length) return null;
     const type = await this.contentTypeOf(recordingId, range);
-    const chosen = selectProfile(profiles, type);
+    const chosen = selectProfile(profiles, type, this.repo.recordingGame(recordingId));
     if (!chosen) return null;
     return {
       profileId: chosen.profileId,

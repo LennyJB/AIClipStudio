@@ -1138,9 +1138,19 @@ export const MIGRATIONS: readonly Migration[] = [
     // sonde locale, pour la bibliothèque (cartes). Facultatives : les références existantes
     // restent valides (NULL) et sont complétées à leur prochaine analyse. Aucune autre donnée
     // n'est réécrite ; les fichiers d'une référence restent immuables.
+    // Profils PAR JEU : un profil peut être propre à un jeu (profil de jeu de l'enregistrement) ;
+    // il ne s'applique alors qu'aux passages de jeu de CE jeu. Trois profils fournis (Valorant,
+    // Fortnite, Minecraft), vides et non validés : rien ne change tant que le créateur ne valide
+    // pas un style. Les profils existants restent généraux (NULL).
     version: 15,
-    name: 'style_reference_media',
+    name: 'style_reference_media_game_profiles',
     sql: `
+      ALTER TABLE style_profiles ADD COLUMN game_id TEXT
+        CHECK (game_id IS NULL OR length(game_id) BETWEEN 1 AND 64);
+      INSERT OR IGNORE INTO style_profiles (id, name, content_types_json, builtin, game_id) VALUES
+        ('valorant', 'Valorant', '["gaming"]', 1, 'valorant'),
+        ('fortnite', 'Fortnite', '["gaming"]', 1, 'fortnite'),
+        ('minecraft', 'Minecraft', '["gaming"]', 1, 'minecraft');
       ALTER TABLE style_references ADD COLUMN duration_ms INTEGER
         CHECK (duration_ms IS NULL OR duration_ms >= 0);
       ALTER TABLE style_references ADD COLUMN width INTEGER CHECK (width IS NULL OR width > 0);
