@@ -3,8 +3,23 @@
  */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiError, type Recording } from '../api';
-import { RecordingHealth, Recordings } from './Recordings';
+import { analysisApi, api, ApiError, type Recording } from '../api';
+import { RecordingsProvider } from '../app/data';
+import { RecordingHealth, Recordings as RecordingsPage } from './Recordings';
+
+/** Écran réel : la liste vient du fournisseur partagé par la coquille. */
+function Recordings() {
+  return (
+    <RecordingsProvider>
+      <RecordingsPage />
+    </RecordingsProvider>
+  );
+}
+
+const quietRows = () => {
+  vi.spyOn(api, 'tracks').mockRejectedValue(new Error('non simulé'));
+  vi.spyOn(analysisApi, 'runs').mockRejectedValue(new Error('non simulé'));
+};
 
 const rec = (o: Partial<Recording> = {}): Recording => ({
   id: 'r1',
@@ -72,6 +87,7 @@ describe('original dans un dossier synchronisé', () => {
 describe('import par l’explorateur Windows', () => {
   it('aucun champ de chemin : « Importer » ouvre l’explorateur puis importe chaque fichier', async () => {
     vi.spyOn(api, 'recordings').mockResolvedValue({ recordings: [] });
+    quietRows();
     const pick = vi.spyOn(api, 'pickFiles').mockResolvedValue({
       cancelled: false,
       files: [
@@ -123,6 +139,7 @@ describe('import par l’explorateur Windows', () => {
 
   it('double clic : une seule fenêtre ; annulation : rien n’est importé', async () => {
     vi.spyOn(api, 'recordings').mockResolvedValue({ recordings: [] });
+    quietRows();
     let close!: (v: Awaited<ReturnType<typeof api.pickFiles>>) => void;
     const pick = vi.spyOn(api, 'pickFiles').mockReturnValue(new Promise((r) => (close = r)));
     const imp = vi.spyOn(api, 'importRecording');
@@ -140,6 +157,7 @@ describe('import par l’explorateur Windows', () => {
 
   it('explorateur indisponible : message clair, sans champ de chemin', async () => {
     vi.spyOn(api, 'recordings').mockResolvedValue({ recordings: [] });
+    quietRows();
     vi.spyOn(api, 'pickFiles').mockRejectedValue(
       new ApiError(
         'La fenêtre de sélection de fichiers n’est disponible que sous Windows',

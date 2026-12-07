@@ -24,13 +24,15 @@ import { ClaudeAnalysis } from './ClaudeAnalysis';
 interface Props {
   recording: Recording;
   pollMs?: number;
+  /** Faux : l'analyse avec Claude est affichée à part (écran « Analyse » de la coquille). */
+  withClaude?: boolean;
 }
 
 /**
  * Analyse éditoriale, étape 4a : réglages de confidentialité, cadrage, préparation LOCALE
  * et relecture du contenu qui serait transmis. Aucun appel à Claude API.
  */
-export function AnalysisPanel({ recording, pollMs = 1000 }: Props) {
+export function AnalysisPanel({ recording, pollMs = 1000, withClaude = true }: Props) {
   const id = recording.id;
   const [settings, setSettings] = useState<AnalysisSettings | null>(null);
   const [profiles, setProfiles] = useState<FramingProfile[]>([]);
@@ -458,7 +460,7 @@ export function AnalysisPanel({ recording, pollMs = 1000 }: Props) {
           )}
         </>
       )}
-      <ClaudeAnalysis recordingId={id} pollMs={pollMs} />
+      {withClaude && <ClaudeAnalysis recordingId={id} pollMs={pollMs} />}
     </section>
   );
 }
