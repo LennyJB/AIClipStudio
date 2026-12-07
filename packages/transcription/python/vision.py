@@ -9,11 +9,14 @@ vérifiées) ; ce script ne télécharge jamais rien.
 Fonctionnement (classification « zero-shot ») :
   1. chaque description textuelle (« a screenshot of a video game »…) est encodée une fois ;
   2. FFmpeg (commande construite et testée côté serveur) décode des images de l'original en
-     lecture seule, réduites à 224×224, en flux RGB brut sur sa sortie standard ; le filtre
-     `showinfo` donne l'instant source de chaque image sur sa sortie d'erreur ;
-  3. chaque image est encodée ; la similarité cosinus avec chaque description, mise à l'échelle
+     lecture seule et produit, pour chaque instant, DEUX vues 224×224 empilées (224×448) en flux
+     RGB brut : l'image entière, puis son centre ; le filtre `showinfo` donne l'instant source
+     sur sa sortie d'erreur ;
+  3. chaque vue est encodée ; la similarité cosinus avec chaque description, mise à l'échelle
      comme CLIP (×100) puis normalisée (softmax), donne une probabilité par description,
-     additionnée par type de contenu.
+     additionnée par type de contenu ; les deux vues sont combinées (centre `CENTER_WEIGHT`).
+     Le centre écarte la webcam et le chat incrustés dans les coins, qui faisaient prendre une
+     partie de jeu pour une discussion face caméra.
 
 Aucune image n'est écrite sur le disque ni conservée ; seules des probabilités sortent.
 
@@ -34,7 +37,11 @@ from typing import Callable, Iterable, Iterator
 import numpy as np
 
 SIZE = 224
-FRAME_BYTES = SIZE * SIZE * 3
+VIEWS = 2  # image entière, puis centre
+VIEW_BYTES = SIZE * SIZE * 3
+FRAME_BYTES = VIEW_BYTES * VIEWS
+# Poids de la vue du centre dans la probabilité d'un instant (l'image entière a le reste).
+CENTER_WEIGHT = 0.6
 MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
 STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
 # Échelle des logits de CLIP (exp(logit_scale) du modèle entraîné, plafonnée à 100).
@@ -190,8 +197,14 @@ def classify(
         nonlocal count
         if not batch:
             return
-        embeds = model.encode_images(preprocess([b for _, b in batch]))
-        for (t, _), probs in zip(batch, label_probs(embeds, text_embeds, labels)):
+        views = [b[i * VIEW_BYTES : (i + 1) * VIEW_BYTES] for _, b in batch for i in range(VIEWS)]
+        per_view = label_probs(model.encode_images(preprocess(views)), text_embeds, labels)
+        for k, (t, _) in enumerate(batch):
+            whole, center = per_view[VIEWS * k], per_view[VIEWS * k + 1]
+            probs = {
+                lab: round((1 - CENTER_WEIGHT) * whole[lab] + CENTER_WEIGHT * center[lab], 4)
+                for lab in whole
+            }
             emit({"type": "frame", "tMs": t, "probs": probs})
             count += 1
         emit({"type": "progress", "tMs": batch[-1][0]})

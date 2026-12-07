@@ -10,12 +10,17 @@ import pytest
 import vision as v
 
 
-def frame(value: int) -> bytes:
-    return bytes([value]) * v.FRAME_BYTES
+def view(value: int) -> bytes:
+    return bytes([value]) * v.VIEW_BYTES
+
+
+def frame(value: int, center: int | None = None) -> bytes:
+    """Un instant = image entière puis centre (même valeur par défaut)."""
+    return view(value) + view(value if center is None else center)
 
 
 def test_preprocess_forme_et_normalisation():
-    x = v.preprocess([frame(0), frame(255)])
+    x = v.preprocess([view(0), view(255)])
     assert x.shape == (2, 3, v.SIZE, v.SIZE)
     assert x.dtype == np.float32
     # Noir : (0 − moyenne) / écart-type ; blanc : (1 − moyenne) / écart-type, canal par canal.
@@ -69,6 +74,15 @@ def test_classify_une_ligne_par_image_avec_son_instant():
     assert out[1]["probs"]["just_chatting"] > 0.99
     assert done == {"type": "done", "frames": 3, "provider": "fake"}
     assert any(l["type"] == "progress" for l in lines)
+
+
+def test_le_centre_l_emporte_sur_les_incrustations_des_coins():
+    # Image entière « webcam » (sombre : webcam et chat dominent), centre « jeu » (clair).
+    lines = []
+    v.classify(REQUEST, FakeModel(), [(0, frame(5, center=250))], lines.append)
+    (out,) = [l for l in lines if l["type"] == "frame"]
+    assert out["probs"]["gaming"] > out["probs"]["just_chatting"]
+    assert abs(out["probs"]["gaming"] - v.CENTER_WEIGHT) < 0.01
 
 
 def test_classify_par_lots(monkeypatch):

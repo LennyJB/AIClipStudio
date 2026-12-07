@@ -39,9 +39,13 @@ licence MIT, export ONNX), environ **608 Mo**, une seule fois :
 - « Supprimer le modèle… » retire ses fichiers (`storage/models/clip-vit-base-patch32/`).
 
 Pendant la détection, FFmpeg lit l'original en lecture seule, ne décode que les images clés et en
-garde une toutes les `CONTENT_VISION_INTERVAL_SEC` secondes (20 par défaut), **entière** et
-réduite dans 224×224 (bandes noires : une facecam ou un chat dans un coin restent visibles).
-Aucune image n'est écrite sur le disque. Chaque image est comparée à des descriptions (« a
+garde une toutes les `CONTENT_VISION_INTERVAL_SEC` secondes (20 par défaut), vue de **deux
+façons** : l'image **entière** (réduite dans 224×224, bandes noires) et son **centre** (60 % de
+la largeur et de la hauteur). Les deux avis sont combinés, le centre pesant 60 %. Sans le
+centre, une partie de jeu avec la webcam et le chat incrustés dans un coin était souvent prise
+pour une discussion face caméra (mesuré sur un live Minecraft : la moitié des images) ; avec
+lui, 47 images sur 49 sont reconnues comme du jeu, et une webcam plein écran reste « Just
+Chatting » (elle occupe aussi le centre). Aucune image n'est écrite sur le disque. Chaque image est comparée à des descriptions (« a
 screenshot of a video game », « a close-up webcam view of a person talking », « a web browser
 showing a video being watched »…, dans `services/api/src/vision/model.ts`) ; la probabilité
 moyenne de chaque format sur le bloc devient un indice :

@@ -1,7 +1,7 @@
 /**
  * FFmpeg réel : images pour la reconnaissance d'image (CLIP local). Vérifie ce que le worker
- * Python recevra : des images RGB 224×224 entières (bandes noires), au plus une par intervalle,
- * avec leur instant source donné par `showinfo`.
+ * Python recevra : par instant, deux vues RGB 224×224 empilées (image entière avec bandes noires,
+ * puis son centre), au plus un instant par intervalle, avec son instant source (`showinfo`).
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -10,11 +10,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { FFMPEG, ffmpegAvailable } from '../../../tests/helpers/media-fixtures';
-import { VISION_FRAME_SIZE, visionFrameArgs } from './vision-frames';
+import { VISION_FRAME_SIZE, VISION_VIEWS, visionFrameArgs } from './vision-frames';
 
 const enabled = ffmpegAvailable();
 let file: string;
-const FRAME = VISION_FRAME_SIZE * VISION_FRAME_SIZE * 3;
+const FRAME = VISION_FRAME_SIZE * VISION_FRAME_SIZE * 3 * VISION_VIEWS;
 
 describe.skipIf(!enabled)('images pour la reconnaissance d’image (FFmpeg réel)', () => {
   beforeAll(() => {
@@ -29,7 +29,7 @@ describe.skipIf(!enabled)('images pour la reconnaissance d’image (FFmpeg réel
     ]);
   }, 60_000);
 
-  it('une image toutes les 10 s, 224×224 entière avec bandes noires, instants croissants ; original intact', () => {
+  it('un instant toutes les 10 s : image entière (bandes noires) puis centre, instants croissants ; original intact', () => {
     const before = createHash('sha256').update(readFileSync(file)).digest('hex');
     const r = spawnSync(FFMPEG, visionFrameArgs(file, 10), { maxBuffer: 64 * 1024 * 1024 });
     expect(r.status).toBe(0);
@@ -43,6 +43,7 @@ describe.skipIf(!enabled)('images pour la reconnaissance d’image (FFmpeg réel
     expect(times).toHaveLength(n);
     expect(times[0]).toBeCloseTo(0, 1);
     for (let i = 1; i < n; i++) expect(times[i]! - times[i - 1]!).toBeGreaterThanOrEqual(10 - 0.01);
+    // Vue 1 (lignes 0 à 223) : image entière.
     const px = (x: number, y: number) => {
       const o = (y * VISION_FRAME_SIZE + x) * 3;
       return [out[o]!, out[o + 1]!, out[o + 2]!];
@@ -53,6 +54,13 @@ describe.skipIf(!enabled)('images pour la reconnaissance d’image (FFmpeg réel
     expect(r1).toBeGreaterThan(180);
     expect(g1).toBeLessThan(80);
     expect(px(190, 112).every((c) => c > 200)).toBe(true);
+    // Vue 2 (lignes 224 à 447) : centre (60 %), réduit lui aussi avec bandes noires ; la
+    // frontière rouge / blanc reste au milieu.
+    const S = VISION_FRAME_SIZE;
+    expect(px(112, S + 5)).toEqual([0, 0, 0]);
+    expect(px(40, S + 112)[0]).toBeGreaterThan(180);
+    expect(px(40, S + 112)[1]).toBeLessThan(80);
+    expect(px(190, S + 112).every((c) => c > 200)).toBe(true);
     expect(createHash('sha256').update(readFileSync(file)).digest('hex')).toBe(before);
   });
 
