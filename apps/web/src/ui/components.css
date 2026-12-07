@@ -1,0 +1,634 @@
+/* Composants du système de design (voir components.tsx). */
+.icon {
+  flex: none;
+}
+
+/* ------------------------------ Boutons ------------------------------ */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.2;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 0.45rem 0.95rem;
+  min-height: 34px;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+  transition:
+    background var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease),
+    box-shadow var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease);
+}
+a.btn:hover {
+  text-decoration: none;
+}
+.btn-sm {
+  padding: 0.25rem 0.6rem;
+  min-height: 28px;
+  font-size: 0.85rem;
+}
+.btn-lg {
+  padding: 0.65rem 1.25rem;
+  min-height: 42px;
+  font-size: 1rem;
+}
+.btn-primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 12%) inset,
+    var(--shadow-sm);
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: transparent;
+  color: var(--on-accent);
+}
+.btn-secondary {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.btn-secondary:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--faint);
+}
+.btn-ghost {
+  background: transparent;
+  color: var(--muted);
+  border-color: transparent;
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+  border-color: transparent;
+}
+.btn-danger {
+  background: var(--danger);
+  color: #fff;
+}
+.btn-danger:hover:not(:disabled) {
+  background: var(--danger-hover);
+  border-color: transparent;
+}
+.btn:disabled,
+a.btn[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+.btn[aria-busy='true'] {
+  cursor: progress;
+}
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+}
+.icon-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+  border-color: transparent;
+}
+.spinner {
+  display: inline-block;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  opacity: 0.85;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ------------------------------- Badges ------------------------------ */
+.ui-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1;
+  padding: 0.28rem 0.55rem;
+  border-radius: 999px;
+  white-space: nowrap;
+  background: var(--surface-3);
+  color: var(--muted);
+}
+.ui-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ui-dot.pulse {
+  animation: pulse 1.4s ease-in-out infinite;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+.tone-accent.ui-badge {
+  background: var(--accent-soft);
+  color: var(--link);
+}
+.tone-info.ui-badge {
+  background: var(--info-soft);
+  color: var(--info);
+}
+.tone-ok.ui-badge {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.tone-warn.ui-badge {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.tone-danger.ui-badge {
+  background: var(--danger-soft);
+  color: var(--error);
+}
+
+/* -------------------------------- Progression ------------------------ */
+.ui-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.ui-progress {
+  position: relative;
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.ui-progress > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width var(--t) var(--ease);
+}
+.ui-progress.tone-ok > span {
+  background: var(--ok);
+}
+.ui-progress.tone-warn > span {
+  background: var(--warn);
+}
+.ui-progress.tone-danger > span {
+  background: var(--danger);
+}
+.ui-progress.indeterminate > span {
+  width: 35%;
+  animation: indeterminate 1.3s var(--ease) infinite;
+}
+@keyframes indeterminate {
+  from {
+    left: -35%;
+  }
+  to {
+    left: 100%;
+  }
+}
+.ui-progress-value {
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 3ch;
+  text-align: right;
+}
+
+/* -------------------------------- Panneaux --------------------------- */
+.panel {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  min-width: 0;
+}
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem 1.1rem;
+  border-bottom: 1px solid var(--border);
+}
+.panel-title {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-width: 0;
+}
+.panel-title > .icon {
+  color: var(--muted);
+}
+.panel-title h2 {
+  font-size: 0.95rem;
+  margin: 0;
+}
+.panel-subtitle {
+  margin: 0.1rem 0 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.panel-body {
+  padding: 1rem 1.1rem;
+}
+.panel-body.flush {
+  padding: 0;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 0.75rem 1.25rem;
+  margin: 0;
+}
+.facts dt {
+  color: var(--muted);
+  font-size: 0.78rem;
+  margin-bottom: 0.15rem;
+}
+.facts dd {
+  margin: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* -------------------------------- Messages --------------------------- */
+.ui-callout {
+  display: flex;
+  gap: 0.65rem;
+  align-items: flex-start;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius);
+  border: 1px solid transparent;
+  font-size: 0.9rem;
+}
+.ui-callout > .icon {
+  margin-top: 1px;
+}
+.ui-callout-title {
+  display: block;
+  margin-bottom: 0.15rem;
+}
+.ui-callout.tone-info {
+  background: var(--info-soft);
+  border-color: color-mix(in srgb, var(--info) 30%, transparent);
+}
+.ui-callout.tone-info > .icon {
+  color: var(--info);
+}
+.ui-callout.tone-ok {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 30%, transparent);
+}
+.ui-callout.tone-ok > .icon {
+  color: var(--ok);
+}
+.ui-callout.tone-warn {
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 30%, transparent);
+}
+.ui-callout.tone-warn > .icon {
+  color: var(--warn);
+}
+.ui-callout.tone-danger {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+}
+.ui-callout.tone-danger > .icon {
+  color: var(--error);
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 2.5rem 1.5rem;
+  color: var(--muted);
+}
+.empty-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  margin-bottom: 0.85rem;
+}
+.empty-state h3 {
+  color: var(--text);
+  margin: 0 0 0.35rem;
+}
+.empty-body {
+  max-width: 46ch;
+  font-size: 0.9rem;
+}
+.empty-action {
+  margin-top: 1rem;
+}
+
+.skeleton-lines {
+  display: grid;
+  gap: 0.5rem;
+}
+.skeleton {
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--surface-2) 0%,
+    var(--surface-3) 50%,
+    var(--surface-2) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+}
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* ------------------------------- Infobulle --------------------------- */
+.tooltip {
+  position: relative;
+  display: inline-flex;
+}
+.tooltip-bubble {
+  position: absolute;
+  z-index: 50;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition:
+    opacity var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease);
+  white-space: nowrap;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 0.3rem 0.5rem;
+  box-shadow: var(--shadow);
+}
+.tooltip-top .tooltip-bubble {
+  bottom: calc(100% + 6px);
+  left: 50%;
+  translate: -50% 0;
+}
+.tooltip-bottom .tooltip-bubble {
+  top: calc(100% + 6px);
+  left: 50%;
+  translate: -50% 0;
+}
+.tooltip-right .tooltip-bubble {
+  left: calc(100% + 8px);
+  top: 50%;
+  translate: 0 -50%;
+}
+.tooltip:hover .tooltip-bubble,
+.tooltip:focus-within .tooltip-bubble {
+  opacity: 1;
+  transform: none;
+}
+
+/* -------------------------------- Champs ----------------------------- */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+.field-inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
+}
+.field-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.field-hint {
+  font-size: 0.78rem;
+  color: var(--faint);
+}
+.field-error {
+  font-size: 0.8rem;
+  color: var(--error);
+}
+
+/* -------------------------------- Modale ----------------------------- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem;
+  background: var(--overlay);
+  backdrop-filter: blur(2px);
+  animation: fade-in var(--t) var(--ease);
+}
+.modal {
+  max-width: 100%;
+  max-height: calc(100vh - 3rem);
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  animation: pop-in var(--t) var(--ease);
+}
+.modal-danger {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+}
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem 1.15rem 0.6rem;
+}
+.modal-header h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.modal-body {
+  padding: 0 1.15rem 1rem;
+  overflow: auto;
+}
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  padding: 0.85rem 1.15rem;
+  border-top: 1px solid var(--border);
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+/* ---------------------------- Notifications -------------------------- */
+.toasts {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 280px;
+  max-width: 440px;
+  padding: 0.55rem 0.4rem 0.55rem 0.8rem;
+  border-radius: var(--radius);
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow);
+  animation: pop-in var(--t) var(--ease);
+  font-size: 0.9rem;
+}
+.toast > span {
+  flex: 1;
+}
+.toast.tone-ok > .icon {
+  color: var(--ok);
+}
+.toast.tone-info > .icon {
+  color: var(--info);
+}
+.toast.tone-warn > .icon {
+  color: var(--warn);
+}
+.toast.tone-danger > .icon {
+  color: var(--error);
+}
+
+/* -------------------------------- Onglets ---------------------------- */
+.ui-tabs,
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.ui-tab,
+.segmented button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 28px;
+  padding: 0.25rem 0.75rem;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-weight: 500;
+}
+.ui-tab:hover:not(:disabled),
+.segmented button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+.ui-tab.active,
+.segmented button.active,
+.segmented button[aria-selected='true'] {
+  background: var(--card);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+  font-weight: 600;
+}
+.ui-tab-count {
+  font-size: 0.72rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--muted);
+}
+
+/* -------------------------------- Tableaux --------------------------- */
+.data-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.data-table th {
+  position: sticky;
+  top: 0;
+  background: var(--card);
+  text-transform: none;
+  padding: 0.6rem 0.9rem;
+  border-bottom: 1px solid var(--border);
+  z-index: 1;
+}
+.data-table td {
+  padding: 0.7rem 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+.data-table tbody tr {
+  transition: background var(--t-fast) var(--ease);
+}
+.data-table tbody tr:hover {
+  background: var(--surface-2);
+}
+.data-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.data-table tr.selected {
+  background: var(--accent-soft);
+}
+.num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

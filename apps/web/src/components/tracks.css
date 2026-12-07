@@ -1,42 +1,16 @@
-/* Pistes audio (provisoire : repris par la refonte de l'interface). */
-.tracks-panel .btn {
-  border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 0.45rem 1rem;
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.tracks-panel .btn-sm {
-  padding: 0.2rem 0.6rem;
-  font-size: 0.85rem;
-}
-.tracks-panel .btn-primary {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-.tracks-panel .btn-secondary {
-  background: var(--neutral-bg);
-  color: var(--text);
-  border-color: var(--muted);
-}
-.tracks-panel .btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-.tracks-panel .callout-warning {
-  border: 1px solid var(--warn);
-  border-radius: 6px;
-  padding: 0.5rem 0.7rem;
-}
+/* Pistes audio : une carte par piste. */
 .track-list {
   list-style: none;
   padding: 0;
-  margin: 0.5rem 0;
+  margin: 0.75rem 0;
+  display: grid;
+  gap: 0.6rem;
 }
 .track {
-  border-top: 1px solid var(--neutral-bg);
-  padding: 0.6rem 0;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border-radius: var(--radius);
+  padding: 0.8rem 1rem;
 }
 .track-head,
 .track-role,
@@ -46,8 +20,11 @@
   align-items: center;
   gap: 0.6rem;
 }
+.track-head strong {
+  font-size: 0.95rem;
+}
 .track p {
-  margin: 0.25rem 0;
+  margin: 0.3rem 0;
 }
 .track .ok {
   color: var(--ok);
