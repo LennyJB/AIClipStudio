@@ -1,0 +1,444 @@
+/*
+ * Jetons du système de design. Thème SOMBRE par défaut (logiciel de montage) ; thème clair
+ * disponible dans les paramètres (`data-theme="light"` sur <html>). Toute couleur d'interface
+ * passe par ces variables (vérifié par `theme.test.ts`).
+ */
+:root {
+  color-scheme: dark;
+  --font-sans:
+    'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Surfaces : du plus profond au plus élevé. */
+  --bg: #0e1014;
+  --sidebar: #121419;
+  --card: #171a20;
+  --surface-2: #1d2128;
+  --surface-3: #242932;
+  --hover: #262b34;
+  --overlay: rgb(5 6 9 / 68%);
+  --border: #2a2f39;
+  --border-strong: #3a414d;
+
+  /* Texte. */
+  --text: #e7e9ed;
+  --muted: #9ba3af;
+  --faint: #6c7480;
+
+  /* Accent (actions principales) et états. */
+  --accent: #6457f0;
+  --accent-hover: #7266fb;
+  --accent-soft: rgb(100 87 240 / 18%);
+  --on-accent: #ffffff;
+  --link: #a49dff;
+  --focus: #9b93ff;
+  --ok: #3fbf7f;
+  --ok-soft: rgb(63 191 127 / 14%);
+  --warn: #e5a83b;
+  --warn-soft: rgb(229 168 59 / 14%);
+  --error: #ff7a7f;
+  --danger: #e5484d;
+  --danger-hover: #f05a5f;
+  --danger-soft: rgb(229 72 77 / 14%);
+  --info: #5aa7ff;
+  --info-soft: rgb(90 167 255 / 14%);
+
+  /* Rôles des pistes et éléments métier. */
+  --mic: #8fbcff;
+  --mic-bg: rgb(90 167 255 / 18%);
+  --discord: #c7b8ff;
+  --discord-bg: rgb(140 112 255 / 22%);
+  --game: #7fe0b0;
+  --game-bg: rgb(63 191 127 / 18%);
+  --neutral-bg: #242932;
+  --state-accepted-bg: rgb(63 191 127 / 18%);
+  --state-rejected-bg: rgb(229 72 77 / 18%);
+  --state-reviewed-bg: rgb(110 98 246 / 18%);
+  --sfx-bg: #123a5c;
+  --sfx-text: #d6ecff;
+  --missing-a: #5c1a1a;
+  --missing-b: #451313;
+  --missing-text: #ffd6d6;
+
+  /* Types de contenu (étape 9). */
+  --ct-gaming: #4c8dff;
+  --ct-just_chatting: #3fbf7f;
+  --ct-reaction: #f0609e;
+  --ct-podcast: #a77bff;
+  --ct-irl: #f08a3c;
+  --ct-unknown: #7a8290;
+
+  /* Géométrie et mouvement. */
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 30%);
+  --shadow: 0 8px 24px rgb(0 0 0 / 35%);
+  --shadow-lg: 0 24px 64px rgb(0 0 0 / 50%);
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --t-fast: 120ms;
+  --t: 180ms;
+  --sidebar-w: 248px;
+  --sidebar-w-collapsed: 64px;
+  --topbar-h: 56px;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f3f4f7;
+  --sidebar: #ebedf2;
+  --card: #ffffff;
+  --surface-2: #f5f6f9;
+  --surface-3: #eceef3;
+  --hover: #e8eaf0;
+  --overlay: rgb(15 18 25 / 45%);
+  --border: #dcdfe6;
+  --border-strong: #c5cad4;
+  --text: #171a20;
+  --muted: #5b6472;
+  --faint: #7c8594;
+  --accent: #5b4ff0;
+  --accent-hover: #4a3ee0;
+  --accent-soft: rgb(91 79 240 / 12%);
+  --on-accent: #ffffff;
+  --link: #4a3ee0;
+  --focus: #5b4ff0;
+  --ok: #15803d;
+  --ok-soft: rgb(21 128 61 / 10%);
+  --warn: #b45309;
+  --warn-soft: rgb(180 83 9 / 10%);
+  --error: #c62828;
+  --danger: #d92d32;
+  --danger-hover: #c0262b;
+  --danger-soft: rgb(217 45 50 / 10%);
+  --info: #1d6fd8;
+  --info-soft: rgb(29 111 216 / 10%);
+  --mic: #1d4ed8;
+  --mic-bg: #dbeafe;
+  --discord: #6d28d9;
+  --discord-bg: #ede9fe;
+  --game: #15803d;
+  --game-bg: #dcfce7;
+  --neutral-bg: #eceef3;
+  --state-accepted-bg: #dcfce7;
+  --state-rejected-bg: #fee2e2;
+  --state-reviewed-bg: #e0e7ff;
+  --sfx-bg: #e7f5ff;
+  --sfx-text: #0b3d91;
+  --missing-a: #ffe3e3;
+  --missing-b: #ffc9c9;
+  --missing-text: #7a0016;
+  --ct-gaming: #2563eb;
+  --ct-just_chatting: #16a34a;
+  --ct-reaction: #db2777;
+  --ct-podcast: #9333ea;
+  --ct-irl: #ea580c;
+  --ct-unknown: #9ca3af;
+  --shadow-sm: 0 1px 2px rgb(16 24 40 / 8%);
+  --shadow: 0 8px 24px rgb(16 24 40 / 10%);
+  --shadow-lg: 0 24px 64px rgb(16 24 40 / 18%);
+}
+
+/* ------------------------------------------------------------------ */
+/* Base                                                                */
+/* ------------------------------------------------------------------ */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+h1,
+h2,
+h3,
+h4 {
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 0 0 0.6em;
+}
+h1 {
+  font-size: 1.5rem;
+}
+h2 {
+  font-size: 1.125rem;
+}
+h3 {
+  font-size: 1rem;
+}
+h4 {
+  font-size: 0.9rem;
+}
+p {
+  margin: 0.4em 0;
+}
+a {
+  color: var(--link);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+::selection {
+  background: var(--accent-soft);
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+code,
+kbd,
+pre,
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+kbd {
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 0 0.35em;
+  background: var(--surface-2);
+}
+hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1rem 0;
+}
+
+/* Boutons natifs : même apparence que le bouton secondaire du système de design. */
+button {
+  font: inherit;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 0.3rem 0.75rem;
+  min-height: 30px;
+  cursor: pointer;
+  transition:
+    background var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease),
+    box-shadow var(--t-fast) var(--ease);
+}
+button:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--faint);
+}
+button:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+/* Champs. */
+input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file']),
+select,
+textarea {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 0.3rem 0.55rem;
+  min-height: 30px;
+  transition:
+    border-color var(--t-fast) var(--ease),
+    box-shadow var(--t-fast) var(--ease);
+}
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+input:disabled,
+select:disabled,
+textarea:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--faint);
+}
+select {
+  padding-right: 1.8rem;
+  appearance: none;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position:
+    calc(100% - 13px) 55%,
+    calc(100% - 9px) 55%;
+  background-size:
+    4px 4px,
+    4px 4px;
+  background-repeat: no-repeat;
+}
+input[type='checkbox'],
+input[type='radio'],
+input[type='range'] {
+  accent-color: var(--accent);
+}
+input[type='checkbox'],
+input[type='radio'] {
+  width: 15px;
+  height: 15px;
+  vertical-align: -2px;
+}
+input[type='color'] {
+  width: 36px;
+  height: 28px;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+input[type='file'] {
+  color: var(--muted);
+}
+input[type='file']::file-selector-button {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 0.3rem 0.75rem;
+  margin-right: 0.6rem;
+  cursor: pointer;
+}
+label {
+  cursor: default;
+}
+
+/* Tableaux. */
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.92em;
+}
+th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+th,
+td {
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+/* Blocs repliables. */
+details > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 500;
+  padding: 0.25rem 0;
+  list-style-position: inside;
+}
+details > summary:hover {
+  color: var(--text);
+}
+details[open] > summary {
+  color: var(--text);
+}
+
+fieldset {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin: 0.75rem 0;
+  padding: 0.6rem 0.85rem;
+}
+legend {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.85em;
+  padding: 0 0.3rem;
+}
+
+/* Barres de progression natives (dans les panneaux métier). */
+progress {
+  appearance: none;
+  height: 6px;
+  border: none;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+  vertical-align: middle;
+}
+progress::-webkit-progress-bar {
+  background: var(--surface-3);
+  border-radius: 999px;
+}
+progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width var(--t) var(--ease);
+}
+progress::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+audio {
+  color-scheme: inherit;
+  max-width: 100%;
+}
+img,
+video {
+  max-width: 100%;
+}
+
+/* Barres de défilement discrètes. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}

@@ -1,10 +1,11 @@
-/* Retrait d'un enregistrement (provisoire : repris par la refonte de l'interface). */
+/* Retrait d'un enregistrement : confirmation explicite (nom du fichier à retaper). */
 .remove-dialog {
-  border: 2px solid var(--error);
-  border-radius: 8px;
-  padding: 0.8rem 1rem;
+  border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--border));
+  border-radius: var(--radius-lg);
+  padding: 1rem 1.15rem;
   margin: 0.75rem 0;
   background: var(--card);
+  box-shadow: var(--shadow);
 }
 .remove-dialog h3 {
   margin-top: 0;
@@ -13,18 +14,37 @@
   display: flex;
   gap: 0.6rem;
   justify-content: flex-end;
-  margin-top: 0.6rem;
+  margin-top: 0.75rem;
 }
 .remove-dialog button.danger {
   background: var(--danger);
   color: #fff;
   border: none;
-  border-radius: 6px;
-  padding: 0.4rem 0.9rem;
   font-weight: 600;
-  cursor: pointer;
 }
-.remove-dialog button.danger:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.remove-dialog button.danger:hover:not(:disabled) {
+  background: var(--danger-hover);
+}
+
+/* Fenêtre de confirmation centrée au-dessus de l'écran (fond assombri). */
+.remove-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 60;
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 64px);
+  overflow: auto;
+  margin: 0;
+  box-shadow:
+    var(--shadow-lg),
+    0 0 0 100vmax var(--overlay);
+  animation: dialog-in var(--t) var(--ease);
+}
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%);
+  }
 }

@@ -17,6 +17,7 @@ import { Inspector } from './inspector/Inspector';
 import { EditorMediaSession } from './player/media';
 import { LayerHandles } from './player/LayerHandles';
 import { Player } from './player/Player';
+import { Splitter, useInspectorWidth } from './Splitter';
 import { browserDeps, createEditorStore, entryLabel, isEditable, type EditorDeps } from './store';
 import { Timeline } from './timeline/Timeline';
 import { libraryApi, type LibraryApi } from '../library/api';
@@ -67,6 +68,7 @@ function Editor({ projectId, onClose, drafts, deps }: EditorPageProps & { drafts
   const [session] = useState(() => new EditorMediaSession(projectId, uuid(), editorApi));
   // Vignettes (image source masquée) : fond du recadrage à la souris dans l'inspecteur.
   const [sprite, setSprite] = useState<string | null>(null);
+  const inspector = useInspectorWidth();
   useEffect(() => {
     let alive = true;
     if (media?.thumbnails) void session.url(media.thumbnails.id).then((u) => alive && setSprite(u));
@@ -348,7 +350,7 @@ function Editor({ projectId, onClose, drafts, deps }: EditorPageProps & { drafts
         </section>
       )}
 
-      <div className="editor-main">
+      <div className="editor-main" style={inspector.style}>
         <Player
           doc={doc}
           server={server}
@@ -367,6 +369,7 @@ function Editor({ projectId, onClose, drafts, deps }: EditorPageProps & { drafts
             onGesture={gesture}
           />
         </Player>
+        <Splitter width={inspector.width} onChange={inspector.setWidth} />
         <Inspector
           doc={doc}
           server={server}

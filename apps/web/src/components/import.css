@@ -1,69 +1,32 @@
-/* Import des enregistrements (provisoire : repris par la refonte de l'interface). */
-.import-panel .btn {
-  border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 0.5rem 1.1rem;
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.import-panel .btn-primary {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-.import-panel .btn:disabled {
-  opacity: 0.6;
-  cursor: progress;
-}
+/* Import des enregistrements (explorateur natif, file d'import). */
 .import-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
-  margin-bottom: 0.5rem;
 }
 .import-queue {
-  border: 1px solid var(--neutral-bg);
-  border-radius: 8px;
-  padding: 0.6rem 0.8rem;
-  margin: 0.5rem 0;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border-radius: var(--radius);
+  padding: 0.75rem 0.9rem;
+  margin: 0.75rem 0 0;
 }
 .import-progress {
   display: grid;
   grid-template-columns: 1fr auto;
-  gap: 0.5rem;
+  gap: 0.6rem;
   align-items: center;
-}
-.import-progress progress {
-  width: 100%;
 }
 .import-items {
   list-style: none;
   padding: 0;
-  margin: 0.4rem 0 0;
+  margin: 0.5rem 0 0;
 }
 .import-item {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: 0.5rem;
-  padding: 0.25rem 0;
-}
-.import-item .status-chip {
-  font-size: 0.75rem;
-  border-radius: 999px;
-  padding: 0.05rem 0.5rem;
-  background: var(--neutral-bg);
-}
-.import-item.status-importing .status-chip {
-  color: var(--mic);
-}
-.import-item.status-imported .status-chip {
-  color: var(--ok);
-}
-.import-item.status-error .status-chip {
-  color: var(--error);
-}
-.import-item .warn {
-  color: var(--warn);
+  padding: 0.3rem 0;
 }

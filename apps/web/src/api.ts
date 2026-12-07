@@ -45,6 +45,8 @@ export interface Recording {
   warnings?: string[];
   /** État du fichier (étape 8) : `degraded` si une anomalie grave est connue. */
   health?: { status: 'ok' | 'degraded'; issues: string[] };
+  /** Date d'import (renvoyée par le serveur). */
+  createdAt?: string;
 }
 
 export interface Transcription {

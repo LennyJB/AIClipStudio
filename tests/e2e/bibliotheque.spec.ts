@@ -71,10 +71,10 @@ const magentaBox = (page: Page, exact: boolean) =>
     return { box: x1 < 0 ? null : { x0, y0, x1, y1 }, width: w, height: h };
   }, exact) as Promise<{ box: Box | null; width: number; height: number }>;
 
-test('accueil : import avec droits déclarés ; fichier piégé refusé avec sa raison', async ({
+test('bibliothèque : import avec droits déclarés ; fichier piégé refusé avec sa raison', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/#/bibliotheque');
   await expect(page.getByLabel('Bibliothèque de médias')).toBeVisible();
   // Sans déclaration de droits : impossible d'importer.
   await page
@@ -174,10 +174,10 @@ test('éditeur : échec de chargement d’un effet sonore (réponse HTTP en erre
   }
 });
 
-test('accueil : suppression d’un média utilisé refusée (message du serveur) ; projet remis en état', async ({
+test('bibliothèque : suppression d’un média utilisé refusée (message du serveur) ; projet remis en état', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/#/bibliotheque');
   page.once('dialog', (d) => void d.accept());
   await page
     .getByTestId('library-item')
