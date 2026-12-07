@@ -1133,6 +1133,75 @@ export const MIGRATIONS: readonly Migration[] = [
       BEGIN SELECT RAISE(ABORT, 'recording_removals : journal en ajout seul'); END;
     `,
   },
+  {
+    // Références vidéo (Profils → Références vidéo) : durée et dimensions lues À L'IMPORT par la
+    // sonde locale, pour la bibliothèque (cartes). Facultatives : les références existantes
+    // restent valides (NULL) et sont complétées à leur prochaine analyse. Aucune autre donnée
+    // n'est réécrite ; les fichiers d'une référence restent immuables.
+    // Profils PAR JEU : un profil peut être propre à un jeu (profil de jeu de l'enregistrement) ;
+    // il ne s'applique alors qu'aux passages de jeu de CE jeu. Trois profils fournis (Valorant,
+    // Fortnite, Minecraft), vides et non validés : rien ne change tant que le créateur ne valide
+    // pas un style. Les profils existants restent généraux (NULL).
+    // Refus d'un brouillon : journal en ajout seul ; la version refusée reste conservée (les
+    // versions sont immuables) mais n'est plus proposée, et ne sert jamais de base.
+    version: 15,
+    name: 'style_reference_media_game_profiles',
+    sql: `
+      ALTER TABLE style_profiles ADD COLUMN game_id TEXT
+        CHECK (game_id IS NULL OR length(game_id) BETWEEN 1 AND 64);
+      INSERT OR IGNORE INTO style_profiles (id, name, content_types_json, builtin, game_id) VALUES
+        ('valorant', 'Valorant', '["gaming"]', 1, 'valorant'),
+        ('fortnite', 'Fortnite', '["gaming"]', 1, 'fortnite'),
+        ('minecraft', 'Minecraft', '["gaming"]', 1, 'minecraft');
+      CREATE TABLE style_profile_rejections (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        profile_id     TEXT NOT NULL,
+        version        INTEGER NOT NULL,
+        request_id     TEXT NOT NULL UNIQUE CHECK (length(request_id) BETWEEN 8 AND 100),
+        created_at     TEXT NOT NULL DEFAULT (${NOW}),
+        UNIQUE (profile_id, version),
+        FOREIGN KEY (profile_id, version)
+          REFERENCES style_profile_versions(profile_id, version) ON DELETE CASCADE
+      );
+      CREATE TRIGGER style_profile_rejections_append_only BEFORE UPDATE ON style_profile_rejections
+      BEGIN SELECT RAISE(ABORT, 'style_profile_rejections : journal en ajout seul'); END;
+      ALTER TABLE style_references ADD COLUMN duration_ms INTEGER
+        CHECK (duration_ms IS NULL OR duration_ms >= 0);
+      ALTER TABLE style_references ADD COLUMN width INTEGER CHECK (width IS NULL OR width > 0);
+      ALTER TABLE style_references ADD COLUMN height INTEGER CHECK (height IS NULL OR height > 0);
+    `,
+  },
+  {
+    // Références téléversées : la vidéo montée est COPIÉE dans le stockage géré
+    // (`source_storage = 'managed'`, `source_path` relatif au stockage) ; la vidéo brute est
+    // facultative, associable plus tard, éventuellement réduite à un extrait (début dans le brut
+    // d'origine et durée conservés). Les références importées avant restent « external »
+    // (fichier seulement référencé, jamais touché). La vidéo MONTÉE reste immuable ; la vidéo
+    // brute peut désormais être associée, remplacée ou retirée (la règle de l'étape 10, qui figeait
+    // aussi le brut, est resserrée sur la vidéo montée). Les versions de profil déjà apprises
+    // restent immuables : elles conservent leurs valeurs.
+    version: 16,
+    name: 'style_reference_managed_storage',
+    sql: `
+      ALTER TABLE style_references ADD COLUMN source_storage TEXT NOT NULL DEFAULT 'external'
+        CHECK (source_storage IN ('external','managed'));
+      ALTER TABLE style_references ADD COLUMN size_bytes INTEGER
+        CHECK (size_bytes IS NULL OR size_bytes >= 0);
+      ALTER TABLE style_references ADD COLUMN raw_storage TEXT
+        CHECK (raw_storage IS NULL OR raw_storage IN ('external','managed'));
+      ALTER TABLE style_references ADD COLUMN raw_size_bytes INTEGER
+        CHECK (raw_size_bytes IS NULL OR raw_size_bytes >= 0);
+      ALTER TABLE style_references ADD COLUMN raw_offset_ms INTEGER
+        CHECK (raw_offset_ms IS NULL OR raw_offset_ms >= 0);
+      ALTER TABLE style_references ADD COLUMN raw_duration_ms INTEGER
+        CHECK (raw_duration_ms IS NULL OR raw_duration_ms > 0);
+      UPDATE style_references SET raw_storage = 'external' WHERE raw_path IS NOT NULL;
+      DROP TRIGGER style_references_files_frozen;
+      CREATE TRIGGER style_references_edited_frozen BEFORE UPDATE OF
+        source_path, fingerprint, source_storage ON style_references
+      BEGIN SELECT RAISE(ABORT, 'style_references : vidéo montée d’une référence immuable'); END;
+    `,
+  },
 ];
 
 export function openDatabase(

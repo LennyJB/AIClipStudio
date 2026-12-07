@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StylePanel, formatValue } from './StylePanel';
 import type { FeatureDef, ProfileDetail } from './api';
@@ -33,6 +33,7 @@ const summary = (over = {}) => ({
   id: 'gaming',
   name: 'Gaming',
   contentTypes: ['gaming'],
+  gameId: null,
   builtin: true,
   archived: false,
   activeVersion: 1,
@@ -100,11 +101,34 @@ beforeEach(() => {
           groups: { rythme: 'Rythme', sous_titres: 'Sous-titres', audio: 'Son' },
           features,
         });
+      if (url === '/api/games') return json({ games: ['fortnite', 'generic', 'valorant'] });
+      if (url === '/api/style-profiles' && method === 'POST') return json(detail, 201);
       if (url === '/api/style-profiles')
-        return json({ profiles: [summary(), summary({ id: 'irl', name: 'IRL' })] });
+        return json({
+          profiles: [
+            summary(),
+            summary({
+              id: 'valorant',
+              name: 'Valorant',
+              gameId: 'valorant',
+              activeVersion: null,
+              draftPending: false,
+              references: 0,
+            }),
+            summary({ id: 'irl', name: 'IRL' }),
+            summary({ id: 'perso', name: 'Perso', builtin: false }),
+          ],
+        });
+      if (url.endsWith('/reject')) return json({ ...detail, draft: null, changes: [] });
       if (url.startsWith('/api/style-profiles/') && method === 'GET') return json(detail);
       if (url.startsWith('/api/style-profiles/')) return json(detail);
-      if (url === '/api/style-references' && method === 'GET') return json({ references: [] });
+      if (url === '/api/style-references' && method === 'GET')
+        return json({
+          references: [
+            { id: 'r1', profileId: 'gaming', status: 'analyzed' },
+            { id: 'r2', profileId: 'irl', status: 'analyzed' },
+          ],
+        });
       if (url === '/api/style-references' && method === 'POST')
         return json({ created: true, reference: { id: 'ref-1', status: 'pending' } }, 201);
       if (url === '/api/style-references/ref-1/analyze')
@@ -125,7 +149,7 @@ describe('StylePanel', () => {
     expect(panel.textContent).toContain('version validée 1');
     expect(panel.textContent).toContain('brouillon v2 à valider');
     const cuts = await waitFor(() => {
-      const r = panel.querySelector('[data-feature="rythme.cutsPerMinute"]');
+      const r = document.querySelector('[data-feature="rythme.cutsPerMinute"]');
       if (!r) throw new Error('ligne absente');
       return r as HTMLElement;
     });
@@ -133,9 +157,9 @@ describe('StylePanel', () => {
     expect(cuts.textContent).toContain('8 /min');
     expect(cuts.textContent).toContain('12 /min');
     expect(cuts.textContent).toContain('appris (3 obs. · référence, vos montages)');
-    const font = panel.querySelector('[data-feature="sous_titres.font"]')!;
+    const font = document.querySelector('[data-feature="sous_titres.font"]')!;
     expect(font.textContent).toContain('réglé par vous');
-    expect(panel.querySelector('[data-feature="audio.musicBed"]')!.textContent).toContain(
+    expect(document.querySelector('[data-feature="audio.musicBed"]')!.textContent).toContain(
       '(non mesurable)',
     );
   });
@@ -168,33 +192,59 @@ describe('StylePanel', () => {
     });
   });
 
-  it('import d’une paire : chemins des deux vidéos, associée au profil choisi, puis analysée', async () => {
+  it('profils groupés par jeu, par format et personnalisés, avec leur état', async () => {
+    render(<StylePanel />);
+    const valorant = await screen.findByTestId('profile-valorant');
+    expect(valorant.textContent).toContain('Style inconnu');
+    expect(screen.getByTestId('profile-gaming').textContent).toContain('Brouillon à valider');
+    expect(screen.getByTestId('profile-gaming').getAttribute('aria-pressed')).toBe('true');
+    const groups = [...document.querySelectorAll('.profile-group h3')].map((h) => h.textContent);
+    expect(groups).toEqual(['Par jeu', 'Par format', 'Personnalisés']);
+    fireEvent.click(valorant);
+    await waitFor(() =>
+      expect(calls.some((c) => c.url === '/api/style-profiles/valorant')).toBe(true),
+    );
+  });
+
+  it('résumé lisible : provenance réelle, valeurs réglées par vous, inconnues signalées sans supposition', async () => {
+    render(<StylePanel />);
+    const s = await screen.findByTestId('style-summary');
+    expect(s.dataset.state).toBe('draft');
+    expect(s.textContent).toContain('Brouillon v2 à relire');
+    expect(s.textContent).toContain('1 réglage manuel');
+    expect(s.textContent).toContain('Coupes par minute');
+    expect(s.textContent).toContain('12 /min');
+    expect(s.textContent).toContain('Inter (réglé par vous)');
+    expect(s.textContent).toContain('Inconnu pour l’instant (1)');
+    expect(s.textContent).toContain('Musique de fond (non mesurable)');
+  });
+
+  it('refuser le brouillon : demande explicite avec la version affichée ; aucun appel sans clic', async () => {
+    render(<StylePanel />);
+    await screen.findByTestId('style-summary');
+    expect(calls.some((c) => c.method !== 'GET')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Refuser le brouillon' }));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/reject'))).toBe(true));
+    expect(calls.find((c) => c.url.endsWith('/reject'))).toMatchObject({
+      url: '/api/style-profiles/gaming/reject',
+      method: 'POST',
+      body: { version: 2 },
+    });
+  });
+
+  it('profil de jeu personnalisé : le jeu est envoyé, les formats sont fixés à Gaming', async () => {
     render(<StylePanel />);
     await screen.findByTestId('style-profile');
-    const box = screen.getByTestId('style-import');
-    fireEvent.change(within(box).getByLabelText('Type de référence'), {
-      target: { value: 'pair' },
-    });
-    fireEvent.change(within(box).getByLabelText('Chemin de la vidéo montée'), {
-      target: { value: 'D:\\m.mp4' },
-    });
-    const button = within(box).getByRole('button', {
-      name: /Importer et analyser/u,
-    }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true); // brut manquant
-    fireEvent.change(within(box).getByLabelText('Chemin de la vidéo brute'), {
-      target: { value: 'D:\\b.mkv' },
-    });
-    fireEvent.click(button);
-    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/analyze'))).toBe(true));
-    expect(
-      calls.find((c) => c.url === '/api/style-references' && c.method === 'POST')!.body,
-    ).toEqual({
-      kind: 'pair',
-      path: 'D:\\m.mp4',
-      rawPath: 'D:\\b.mkv',
-      profileId: 'gaming',
-    });
+    fireEvent.change(screen.getByLabelText('Nom du profil'), { target: { value: 'Ranked' } });
+    fireEvent.change(screen.getByLabelText('Jeu du profil'), { target: { value: 'valorant' } });
+    expect(screen.queryByText('Formats')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Créer' }));
+    await waitFor(() =>
+      expect(calls.some((c) => c.url === '/api/style-profiles' && c.method === 'POST')).toBe(true),
+    );
+    expect(calls.find((c) => c.url === '/api/style-profiles' && c.method === 'POST')!.body).toEqual(
+      { name: 'Ranked', contentTypes: ['gaming'], gameId: 'valorant' },
+    );
   });
 
   it('formatage : pourcentages, durées, oui/non', () => {

@@ -14,7 +14,10 @@
  *  - une valeur réglée à la main n'est jamais remplacée par l'apprentissage.
  */
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { access, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
 import { z } from 'zod';
 import {
   FEATURE_KEYS,
@@ -40,20 +43,20 @@ import {
   type StyleObservation,
   type ValidatedProfileRef,
 } from '@acs/style';
-import { stableHash } from '@acs/editorial';
+import { loadGameProfile, stableHash } from '@acs/editorial';
 import {
   audioEnvelope,
+  extractFrame,
   fingerprintFile,
   probeMedia,
   scanAudioStyle,
   scanVideoStyle,
 } from '@acs/media';
-import { AppError } from '@acs/shared';
+import { AppError, SUPPORTED_EXTENSIONS } from '@acs/shared';
 import type { AnalysisService } from '../analysis/service';
 import type { EditService } from '../clips/edits';
 import type { AppContext } from '../context';
 import type { JobHandler, JobHandlerContext, JobRunner } from '../jobs/runner';
-import { validateSourcePath } from '../recordings/import';
 import type { JobDto } from '../recordings/repository';
 import {
   StyleRepository,
@@ -62,8 +65,17 @@ import {
   type StyleTargetType,
   type StyleVersionRow,
 } from './repository';
+import { checkUploadName, DISK_MARGIN_BYTES, ReferenceStore } from './reference-store';
+
+/** Vidéos montées acceptées en référence (le navigateur et le serveur filtrent pareil). */
+export const REFERENCE_EXTENSIONS = ['.mp4', '.mov', '.m4v'] as const;
+/** Vidéo brute d'une paire : tous les formats d'enregistrement pris en charge. */
+export const RAW_EXTENSIONS = SUPPORTED_EXTENSIONS;
 
 export const STYLE_ANALYZER_VERSION = 'style-v1';
+/** Version des miniatures de référence (incrémentée si leur rendu change : nouveau fichier). */
+export const REFERENCE_THUMBNAIL_VERSION = 1;
+const THUMBNAIL_WIDTH = 360;
 
 const TARGETS = ['gaming', 'just_chatting', 'reaction', 'podcast', 'irl', 'mixed'] as const;
 const RequestId = z.string().min(8).max(100);
@@ -72,6 +84,12 @@ export const CreateProfileSchema = z
   .object({
     name: z.string().trim().min(1).max(80),
     contentTypes: z.array(z.enum(TARGETS)).max(6).default([]),
+    /** Profil propre à un jeu (profil de jeu existant) : s'applique à ses passages de jeu. */
+    gameId: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{0,63}$/u)
+      .nullable()
+      .optional(),
   })
   .strict();
 export const UpdateProfileSchema = z
@@ -91,6 +109,9 @@ export const EditDraftSchema = z
     clear: z.array(z.string()).max(64).default([]),
   })
   .strict();
+export const RejectSchema = z
+  .object({ requestId: RequestId, version: z.number().int().min(1) })
+  .strict();
 export const ValidateSchema = z
   .object({
     requestId: RequestId,
@@ -99,20 +120,28 @@ export const ValidateSchema = z
     featuresHash: z.string().length(64),
   })
   .strict();
-export const ImportReferenceSchema = z
+/** Paramètres d'un téléversement de vidéo montée (le corps est le fichier lui-même). */
+export const UploadReferenceQuery = z
   .object({
-    kind: z.enum(['edited', 'pair']),
-    /** Vidéo montée (chemin absolu local). */
-    path: z.string().min(1).max(4096),
-    /** Paire : vidéo brute correspondante. */
-    rawPath: z.string().min(1).max(4096).optional(),
+    name: z.string().min(1).max(200),
     label: z.string().trim().min(1).max(120).optional(),
-    profileId: z.string().min(1).max(64).nullable().optional(),
-    contentType: z.enum(TARGETS).nullable().optional(),
+    profileId: z.string().min(1).max(64).optional(),
   })
+  .strict();
+const Ms = z.coerce
+  .number()
+  .int()
+  .min(0)
+  .max(48 * 3600 * 1000);
+/** Vidéo brute : fichier entier, ou seulement l'extrait [startMs, endMs[ conservé. */
+export const UploadRawQuery = z
+  .object({ name: z.string().min(1).max(200), startMs: Ms.optional(), endMs: Ms.optional() })
   .strict()
-  .refine((b) => (b.kind === 'pair') === (b.rawPath !== undefined), {
-    message: 'une paire exige la vidéo brute (rawPath), une référence seule n’en a pas',
+  .refine((q) => (q.startMs === undefined) === (q.endMs === undefined), {
+    message: 'un extrait exige un début ET une fin',
+  })
+  .refine((q) => q.startMs === undefined || q.endMs! - q.startMs >= 1000, {
+    message: 'l’extrait doit durer au moins 1 s',
   });
 export const UpdateReferenceSchema = z
   .object({
@@ -136,6 +165,13 @@ const parse = <T extends z.ZodType>(schema: T, data: unknown): z.output<T> => {
 
 export const featuresHash = (f: StyleFeatures) => stableHash(f);
 
+/** Durée connue d'une référence : sonde à l'import, sinon résumé de sa dernière analyse. */
+function referenceDuration(r: StyleReferenceRow): number | null {
+  if (r.durationMs !== null) return r.durationMs;
+  const d = (r.analysis?.['summary'] as { durationMs?: unknown } | undefined)?.durationMs;
+  return typeof d === 'number' ? d : null;
+}
+
 /** Vue publique d'une référence : jamais de chemin complet (seulement le nom du fichier). */
 export function publicReference(r: StyleReferenceRow) {
   return {
@@ -144,12 +180,27 @@ export function publicReference(r: StyleReferenceRow) {
     label: r.label,
     fileName: r.fileName,
     rawFileName: r.rawFileName,
+    /** `managed` : copie téléversée dans le stockage ; `external` : ancien import par chemin. */
+    storage: r.sourceStorage,
+    sizeBytes: r.sizeBytes,
+    raw: r.rawPath
+      ? {
+          fileName: r.rawFileName,
+          storage: r.rawStorage,
+          sizeBytes: r.rawSizeBytes,
+          offsetMs: r.rawOffsetMs,
+          durationMs: r.rawDurationMs,
+        }
+      : null,
     contentType: r.contentType,
     profileId: r.profileId,
     status: r.status,
     analyzerVersion: r.analyzerVersion,
     analysis: r.analysis,
     error: r.errorCode ? { code: r.errorCode, message: r.errorMessage } : null,
+    durationMs: referenceDuration(r),
+    width: r.width,
+    height: r.height,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
   };
@@ -157,6 +208,10 @@ export function publicReference(r: StyleReferenceRow) {
 
 export class StyleService {
   readonly repo: StyleRepository;
+  readonly store: ReferenceStore;
+
+  /** Miniatures en cours de génération : une seule extraction par fichier à la fois. */
+  private readonly thumbnails = new Map<string, Promise<string>>();
 
   constructor(
     private readonly ctx: AppContext,
@@ -165,9 +220,17 @@ export class StyleService {
     private readonly edits: () => EditService,
   ) {
     this.repo = new StyleRepository(ctx.db);
+    this.store = new ReferenceStore(
+      ctx.config.paths.storage,
+      ctx.config.tools.ffmpeg,
+      ctx.config.styleReferences.maxBytes,
+    );
   }
 
   recover(): number {
+    void this.store.cleanupIncoming().catch((err: unknown) => {
+      this.ctx.log.warn({ err }, 'Nettoyage des téléversements interrompus impossible');
+    });
     return this.repo.recoverStale();
   }
 
@@ -194,6 +257,12 @@ export class StyleService {
     return v ? this.repo.version(profileId, v.version) : null;
   }
 
+  /** Brouillon en attente : dernière version non refusée, si elle n'est pas la version validée. */
+  private pendingDraft(profileId: string, active: StyleVersionRow | null) {
+    const usable = this.repo.latestUsableVersion(profileId);
+    return usable && usable.version !== active?.version ? usable : null;
+  }
+
   private summary(p: StyleProfileRow) {
     const active = this.active(p.id);
     const latest = this.repo.latestVersion(p.id);
@@ -203,8 +272,8 @@ export class StyleService {
       activeVersion: active?.version ?? null,
       validatedAt: validation?.createdAt ?? null,
       latestVersion: latest?.version ?? null,
-      /** Un brouillon attend une validation (plus récent que la version validée). */
-      draftPending: latest !== null && latest.version !== (active?.version ?? null),
+      /** Un brouillon attend une validation (ni validé ni refusé). */
+      draftPending: this.pendingDraft(p.id, active) !== null,
       references: this.repo.listReferences().filter((r) => r.profileId === p.id).length,
       applications: this.repo.applicationCount(p.id),
     };
@@ -217,8 +286,8 @@ export class StyleService {
   profile(id: string) {
     const p = this.profileRow(id);
     const active = this.active(id);
-    const latest = this.repo.latestVersion(id);
-    const draft = latest && latest.version !== active?.version ? latest : null;
+    const draft = this.pendingDraft(id, active);
+    const rejected = this.repo.rejectedVersions(id);
     const changes = draft
       ? FEATURE_KEYS.filter(
           (k) =>
@@ -238,6 +307,7 @@ export class StyleService {
         basedOnVersion: v.basedOnVersion,
         createdAt: v.createdAt,
         validated: this.repo.validations(id).some((x) => x.version === v.version),
+        rejected: rejected.has(v.version),
       })),
       references: this.repo
         .listReferences()
@@ -246,10 +316,28 @@ export class StyleService {
     };
   }
 
-  createProfile(body: unknown) {
+  async createProfile(body: unknown) {
     const b = parse(CreateProfileSchema, body);
+    const gameId = b.gameId ?? null;
+    if (gameId) {
+      // Le jeu doit exister (profils de jeu du projet) ; un profil de jeu sert ses passages de jeu.
+      await loadGameProfile(this.ctx.config.paths.profiles, gameId).catch(() => {
+        throw new AppError('VALIDATION_FAILED', `Jeu inconnu : ${gameId}`);
+      });
+      if (b.contentTypes.some((t) => t !== 'gaming')) {
+        throw new AppError(
+          'VALIDATION_FAILED',
+          'Un profil propre à un jeu ne s’applique qu’aux passages de jeu (type Gaming)',
+        );
+      }
+    }
     const id = randomUUID();
-    this.repo.insertProfile({ id, name: b.name, contentTypes: b.contentTypes });
+    this.repo.insertProfile({
+      id,
+      name: b.name,
+      contentTypes: gameId ? ['gaming'] : b.contentTypes,
+      gameId,
+    });
     return this.profile(id);
   }
 
@@ -309,8 +397,10 @@ export class StyleService {
         continue; // journal illisible : ignoré, jamais inventé
       }
       const type = await this.contentTypeOf(pr.recordingId, head.origin.proposalBounds);
-      const matches =
-        p.contentTypes.includes('mixed') || p.contentTypes.includes(type as StyleTargetType);
+      // Profil de jeu : seulement les passages de jeu des enregistrements de CE jeu.
+      const matches = p.gameId
+        ? type === 'gaming' && this.repo.recordingGame(pr.recordingId) === p.gameId
+        : p.contentTypes.includes('mixed') || p.contentTypes.includes(type as StyleTargetType);
       if (!matches) continue;
       const o = editorObservation(pr.projectId, head, initial);
       observations.push({ source: o.source, sourceId: o.sourceId, values: o.values });
@@ -340,11 +430,14 @@ export class StyleService {
         'Rien à apprendre : associez une référence analysée à ce profil, ou modifiez des clips de ce format dans l’éditeur',
       );
     }
-    const latest = this.repo.latestVersion(profileId);
+    // Base : dernière version non refusée (les valeurs manuelles y sont conservées). Un
+    // brouillon refusé n'est jamais repris ; s'il était identique, rien n'est reproposé.
+    const latest = this.repo.latestUsableVersion(profileId);
     const { features } = suggestFeatures(latest?.features ?? null, learnFeatures(observations));
     StyleFeaturesSchema.parse(features);
     const hash = featuresHash(features);
-    if (latest && latest.featuresHash === hash)
+    const newest = this.repo.latestVersion(profileId);
+    if ((latest && latest.featuresHash === hash) || newest?.featuresHash === hash)
       return { created: false, ...this.profile(profileId) };
     this.repo.insertVersion({
       profileId,
@@ -375,9 +468,11 @@ export class StyleService {
         details: { latestVersion: latest?.version ?? 0 },
       });
     }
+    // Les valeurs d'un brouillon refusé ne sont jamais reprises.
+    const base = this.repo.latestUsableVersion(profileId);
     let features: StyleFeatures;
     try {
-      features = editFeatures(latest?.features ?? {}, { set: b.set, clear: b.clear });
+      features = editFeatures(base?.features ?? {}, { set: b.set, clear: b.clear });
     } catch (err) {
       throw new AppError('VALIDATION_FAILED', err instanceof Error ? err.message : String(err));
     }
@@ -388,7 +483,7 @@ export class StyleService {
       features,
       featuresHash: featuresHash(features),
       origin: 'manual',
-      basedOnVersion: latest?.version ?? null,
+      basedOnVersion: base?.version ?? null,
       evidence: { set: Object.keys(b.set), clear: b.clear },
       requestId: b.requestId,
     });
@@ -411,6 +506,12 @@ export class StyleService {
     }
     const v = this.repo.version(profileId, b.version);
     if (!v) throw new AppError('NOT_FOUND', 'Version introuvable');
+    if (this.repo.rejectedVersions(profileId).has(v.version)) {
+      throw new AppError(
+        'PRECONDITION_FAILED',
+        'Cette version a été refusée : elle ne peut pas être validée',
+      );
+    }
     if (v.featuresHash !== b.featuresHash) {
       throw new AppError(
         'PRECONDITION_FAILED',
@@ -427,6 +528,31 @@ export class StyleService {
       requestId: b.requestId,
     });
     this.ctx.log.info({ profileId, version: v.version }, 'Profil de style validé');
+    return this.profile(profileId);
+  }
+
+  /**
+   * Refus explicite du brouillon en attente : il n'est ni appliqué ni repris ; la version
+   * validée (s'il y en a une) reste celle appliquée. Rien n'est effacé (journal en ajout seul).
+   */
+  reject(profileId: string, body: unknown) {
+    const b = parse(RejectSchema, body);
+    this.profileRow(profileId);
+    const replay = this.repo.rejectionByRequest(b.requestId);
+    if (replay) {
+      if (replay.profileId !== profileId || replay.version !== b.version)
+        throw new AppError('IDEMPOTENCY_MISMATCH', 'Identifiant déjà utilisé pour un autre refus');
+      return this.profile(profileId);
+    }
+    const draft = this.pendingDraft(profileId, this.active(profileId));
+    if (!draft || draft.version !== b.version) {
+      throw new AppError(
+        'PRECONDITION_FAILED',
+        'Seul le brouillon en attente peut être refusé : rechargez le profil',
+      );
+    }
+    this.repo.insertRejection({ profileId, version: b.version, requestId: b.requestId });
+    this.ctx.log.info({ profileId, version: b.version }, 'Brouillon de style refusé');
     return this.profile(profileId);
   }
 
@@ -457,6 +583,7 @@ export class StyleService {
           contentTypes: p.contentTypes,
           validatedAt: val.createdAt,
           features: v.features,
+          gameId: p.gameId,
         });
       }
     }
@@ -480,7 +607,7 @@ export class StyleService {
     const profiles = this.validatedProfiles();
     if (!profiles.length) return null;
     const type = await this.contentTypeOf(recordingId, range);
-    const chosen = selectProfile(profiles, type);
+    const chosen = selectProfile(profiles, type, this.repo.recordingGame(recordingId));
     if (!chosen) return null;
     return {
       profileId: chosen.profileId,
@@ -519,10 +646,15 @@ export class StyleService {
 
   /* ------------------------------ Références ------------------------------ */
 
+  /** Ligne de la référence, chemins des copies gérées RÉSOLUS dans le stockage. */
   private referenceRow(id: string): StyleReferenceRow {
     const r = this.repo.reference(id);
     if (!r) throw new AppError('NOT_FOUND', 'Référence introuvable');
-    return r;
+    return {
+      ...r,
+      sourcePath: r.sourceStorage === 'managed' ? this.store.abs(r.sourcePath) : r.sourcePath,
+      rawPath: r.rawPath && r.rawStorage === 'managed' ? this.store.abs(r.rawPath) : r.rawPath,
+    };
   }
 
   listReferences() {
@@ -533,49 +665,259 @@ export class StyleService {
     return publicReference(this.referenceRow(id));
   }
 
-  /** Importe une référence : fichiers seulement RÉFÉRENCÉS (jamais copiés ni modifiés). */
-  async importReference(body: unknown) {
-    const b = parse(ImportReferenceSchema, body);
-    if (b.profileId) this.profileRow(b.profileId);
-    const edited = await validateSourcePath(b.path);
-    const raw = b.rawPath ? await validateSourcePath(b.rawPath) : null;
-    if (raw && raw.path === edited.path) {
+  private async probeOrReject(file: string) {
+    try {
+      return await probeMedia(this.ctx.config.tools.ffprobe, file);
+    } catch (err) {
+      throw new AppError('MEDIA_UNSUPPORTED', 'Fichier illisible : ce n’est pas une vidéo valide', {
+        cause: err,
+      });
+    }
+  }
+
+  /**
+   * Téléverse une vidéo MONTÉE : copie reçue en flux dans le stockage géré (l'original de
+   * l'utilisateur n'est jamais touché), sondée, dédupliquée (même fichier déjà importé :
+   * renvoyé tel quel), puis enregistrée « en attente » d'analyse.
+   */
+  async uploadReference(
+    stream: Readable,
+    query: unknown,
+    declaredBytes: number | undefined,
+    signal?: AbortSignal,
+  ) {
+    let q: z.output<typeof UploadReferenceQuery>;
+    let name: string;
+    try {
+      q = parse(UploadReferenceQuery, query);
+      name = checkUploadName(q.name, REFERENCE_EXTENSIONS);
+      if (q.profileId) this.profileRow(q.profileId);
+    } catch (err) {
+      stream.resume();
+      throw err;
+    }
+    const ext = path.extname(name).toLowerCase();
+    const received = await this.store.receive(stream, declaredBytes, ext, signal);
+    let adopted = false;
+    try {
+      const info = await this.probeOrReject(received.file);
+      if (!info.video) {
+        throw new AppError('MEDIA_UNSUPPORTED', 'Ce fichier n’a pas de piste vidéo');
+      }
+      const fp = (await fingerprintFile(received.file)).hash;
+      const existing = this.repo.referenceByFingerprint(fp);
+      if (existing) return { created: false, reference: publicReference(existing) };
+      const id = randomUUID();
+      const rel = await this.store.adopt(received.file, id, 'edited', ext);
+      adopted = true;
+      this.repo.insertReference({
+        id,
+        kind: 'edited',
+        label: q.label ?? name.slice(0, 120),
+        sourcePath: rel,
+        fileName: name,
+        fingerprint: fp,
+        rawPath: null,
+        rawFileName: null,
+        rawFingerprint: null,
+        contentType: null,
+        profileId: q.profileId ?? null,
+        durationMs: info.durationSec ? Math.round(info.durationSec * 1000) : null,
+        width: info.video.width ?? null,
+        height: info.video.height ?? null,
+        sourceStorage: 'managed',
+        sizeBytes: received.sizeBytes,
+      });
+      this.ctx.log.info({ referenceId: id, sizeBytes: received.sizeBytes }, 'Référence téléversée');
+      return { created: true, reference: this.reference(id) };
+    } finally {
+      if (!adopted) await this.store.discard(received.file);
+    }
+  }
+
+  private assertIdle(r: StyleReferenceRow) {
+    if (r.status === 'analyzing') {
       throw new AppError(
-        'VALIDATION_FAILED',
-        'La vidéo brute et la vidéo montée doivent être deux fichiers différents',
+        'CONFLICT',
+        'Analyse en cours : attendez sa fin avant de modifier les fichiers',
       );
     }
-    const info = await probeMedia(this.ctx.config.tools.ffprobe, edited.path);
-    if (!info.video)
-      throw new AppError('MEDIA_UNSUPPORTED', 'La vidéo de référence n’a pas de piste vidéo');
-    if (raw) {
-      const rawInfo = await probeMedia(this.ctx.config.tools.ffprobe, raw.path);
-      if (!rawInfo.audioTracks.length || !info.audioTracks.length) {
+  }
+
+  /**
+   * Associe une vidéo BRUTE (facultative) à une référence montée : fichier entier, ou seulement
+   * l'extrait choisi (le reste n'est pas conservé). Remplace la vidéo brute précédente.
+   */
+  async attachRaw(
+    id: string,
+    stream: Readable,
+    query: unknown,
+    declaredBytes: number | undefined,
+    signal?: AbortSignal,
+  ) {
+    let q: z.output<typeof UploadRawQuery>;
+    let name: string;
+    let r: StyleReferenceRow;
+    try {
+      r = this.referenceRow(id);
+      this.assertIdle(r);
+      q = parse(UploadRawQuery, query);
+      name = checkUploadName(q.name, RAW_EXTENSIONS);
+      const edited = await this.probeOrReject(r.sourcePath).catch(() => {
+        throw new AppError('MEDIA_NOT_FOUND', 'Vidéo montée de la référence introuvable');
+      });
+      if (!edited.audioTracks.length) {
         throw new AppError(
           'MEDIA_UNSUPPORTED',
-          'Une paire exige du son dans les deux vidéos (l’alignement se fait sur le son)',
+          'La vidéo montée n’a pas de son : impossible de l’aligner sur une vidéo brute',
         );
       }
+    } catch (err) {
+      stream.resume();
+      throw err;
     }
-    const fp = (await fingerprintFile(edited.path)).hash;
-    const rawFp = raw ? (await fingerprintFile(raw.path)).hash : null;
-    const existing = this.repo.referenceByFiles(fp, rawFp);
-    if (existing) return { created: false, reference: publicReference(existing) };
-    const id = randomUUID();
-    this.repo.insertReference({
-      id,
-      kind: b.kind,
-      label: b.label ?? path.basename(edited.path),
-      sourcePath: edited.path,
-      fileName: path.basename(edited.path),
-      fingerprint: fp,
-      rawPath: raw?.path ?? null,
-      rawFileName: raw ? path.basename(raw.path) : null,
-      rawFingerprint: rawFp,
-      contentType: b.contentType ?? null,
-      profileId: b.profileId ?? null,
-    });
-    return { created: true, reference: this.reference(id) };
+    const ext = path.extname(name).toLowerCase();
+    const received = await this.store.receive(stream, declaredBytes, ext, signal);
+    let kept: { file: string; sizeBytes: number } | null = null;
+    let adopted = false;
+    try {
+      const info = await this.probeOrReject(received.file);
+      if (!info.audioTracks.length) {
+        throw new AppError(
+          'MEDIA_UNSUPPORTED',
+          'La vidéo brute n’a pas de son : l’alignement avec le montage se fait sur le son',
+        );
+      }
+      const totalMs = Math.round((info.durationSec ?? 0) * 1000);
+      let offsetMs: number | null = null;
+      let durationMs: number | null = null;
+      if (q.startMs !== undefined && q.endMs !== undefined) {
+        if (totalMs && q.startMs >= totalMs - 1000) {
+          throw new AppError(
+            'VALIDATION_FAILED',
+            'Le début de l’extrait dépasse la fin de la vidéo brute',
+          );
+        }
+        const endMs = totalMs ? Math.min(q.endMs, totalMs) : q.endMs;
+        // Taille estimée de l'extrait (débit moyen) : vérifiée avant d'écrire.
+        if (totalMs) {
+          await this.store.assertSpace(
+            Math.ceil((received.sizeBytes * (endMs - q.startMs)) / totalMs),
+          );
+        }
+        kept = await this.store.excerpt(received.file, q.startMs, endMs, signal);
+        offsetMs = q.startMs;
+        durationMs = endMs - q.startMs;
+      } else {
+        kept = received;
+      }
+      const fp = (await fingerprintFile(kept.file)).hash;
+      if (fp === r.fingerprint) {
+        throw new AppError(
+          'VALIDATION_FAILED',
+          'La vidéo brute et la vidéo montée doivent être deux fichiers différents',
+        );
+      }
+      const rel = await this.store.adopt(kept.file, id, `raw-${randomUUID().slice(0, 8)}`, ext);
+      adopted = true;
+      const previous = this.repo.reference(id);
+      this.repo.setReferenceRaw(id, {
+        rel,
+        fileName: name,
+        fingerprint: fp,
+        sizeBytes: kept.sizeBytes,
+        offsetMs,
+        durationMs,
+      });
+      if (previous?.rawStorage === 'managed') await this.store.remove(previous.rawPath);
+      this.ctx.log.info(
+        { referenceId: id, sizeBytes: kept.sizeBytes, excerpt: offsetMs !== null },
+        'Vidéo brute associée à la référence',
+      );
+      return { reference: this.reference(id) };
+    } finally {
+      await this.store.discard(received.file);
+      if (kept && kept.file !== received.file && !adopted) await this.store.discard(kept.file);
+    }
+  }
+
+  /** Retire la vidéo brute (la référence montée est conservée). */
+  async removeRaw(id: string) {
+    const r = this.repo.reference(id);
+    if (!r) throw new AppError('NOT_FOUND', 'Référence introuvable');
+    this.assertIdle(r);
+    if (!r.rawPath) throw new AppError('NOT_FOUND', 'Aucune vidéo brute associée');
+    this.repo.setReferenceRaw(id, null);
+    // Copie gérée supprimée ; un ancien fichier seulement référencé n'est jamais touché.
+    if (r.rawStorage === 'managed') await this.store.remove(r.rawPath);
+    return { reference: this.reference(id) };
+  }
+
+  /** Espace occupé par les copies gérées, espace libre et plafond d'un téléversement. */
+  async storageUsage() {
+    const u = this.repo.managedUsage();
+    return {
+      editedBytes: u.editedBytes,
+      rawBytes: u.rawBytes,
+      totalBytes: u.editedBytes + u.rawBytes,
+      managedReferences: u.managed,
+      externalReferences: u.external,
+      freeBytes: await this.store.freeBytes(),
+      marginBytes: DISK_MARGIN_BYTES,
+      maxUploadBytes: this.store.maxBytes,
+      editedExtensions: REFERENCE_EXTENSIONS,
+      rawExtensions: RAW_EXTENSIONS,
+    };
+  }
+
+  /**
+   * Miniature d'une référence : UNE image extraite localement de la vidéo montée (jamais
+   * transmise ailleurs que cette interface locale), mise en cache dans `processing/` (cache
+   * régénérable : le nettoyage peut l'effacer, elle est alors recréée à la demande).
+   */
+  async thumbnail(id: string): Promise<string> {
+    const r = this.referenceRow(id);
+    const dir = path.join(this.ctx.config.paths.processing, 'style-references');
+    const out = path.join(
+      dir,
+      `${r.id}-${r.fingerprint.slice(0, 16)}-t${REFERENCE_THUMBNAIL_VERSION}.jpg`,
+    );
+    if (existsSync(out)) return out;
+    const pending = this.thumbnails.get(out);
+    if (pending) return pending;
+    const job = (async () => {
+      try {
+        await access(r.sourcePath);
+      } catch {
+        throw new AppError('MEDIA_NOT_FOUND', 'Fichier de référence introuvable');
+      }
+      const info = await probeMedia(this.ctx.config.tools.ffprobe, r.sourcePath);
+      const durationMs = Math.round((info.durationSec ?? 0) * 1000);
+      if (!info.video?.width || !info.video.height) {
+        throw new AppError('MEDIA_UNSUPPORTED', 'Dimensions de la vidéo inconnues');
+      }
+      // Image représentative : un peu après le début (évite un écran noir d'ouverture).
+      const atMs = Math.max(0, Math.min(Math.round(durationMs * 0.2), 3000, durationMs - 100));
+      await extractFrame({
+        ffmpegPath: this.ctx.config.tools.ffmpeg,
+        inputPath: r.sourcePath,
+        outputPath: out,
+        allowedDir: dir,
+        atMs,
+        videoWidth: info.video.width,
+        videoHeight: info.video.height,
+        crop: { x: 0, y: 0, w: 1, h: 1 },
+        masks: [],
+        maxWidth: THUMBNAIL_WIDTH,
+      });
+      return out;
+    })();
+    this.thumbnails.set(out, job);
+    try {
+      return await job;
+    } finally {
+      this.thumbnails.delete(out);
+    }
   }
 
   updateReference(id: string, body: unknown) {
@@ -590,10 +932,21 @@ export class StyleService {
     return this.reference(id);
   }
 
-  /** Retire la référence de la bibliothèque (le fichier n'est jamais touché). */
-  deleteReference(id: string) {
-    this.referenceRow(id);
+  /**
+   * Retire la référence : ses COPIES gérées (montée, brute) et sa miniature sont supprimées ;
+   * un fichier seulement référencé (ancien import) et les originaux ne sont jamais touchés.
+   */
+  async deleteReference(id: string) {
+    const r = this.repo.reference(id);
+    if (!r) throw new AppError('NOT_FOUND', 'Référence introuvable');
+    this.assertIdle(r);
     this.repo.deleteReference(id);
+    if (r.sourceStorage === 'managed') await this.store.remove(r.sourcePath);
+    if (r.rawStorage === 'managed') await this.store.remove(r.rawPath);
+    const thumbs = path.join(this.ctx.config.paths.processing, 'style-references');
+    for (const f of await readdir(thumbs).catch(() => [] as string[])) {
+      if (f.startsWith(`${id}-`)) await rm(path.join(thumbs, f), { force: true });
+    }
   }
 
   analyzeReference(id: string): { job: JobDto; reference: ReturnType<typeof publicReference> } {
@@ -641,6 +994,13 @@ export class StyleService {
       const durationMs = Math.round((info.durationSec ?? 0) * 1000);
       if (durationMs < 1000)
         throw new AppError('MEDIA_UNSUPPORTED', 'Vidéo trop courte ou durée inconnue');
+      if (r.durationMs === null) {
+        this.repo.setReferenceMedia(r.id, {
+          durationMs,
+          width: info.video?.width ?? null,
+          height: info.video?.height ?? null,
+        });
+      }
       const limits: string[] = [];
       const video = await scanVideoStyle(ff, r.sourcePath, durationMs, { signal });
       reportProgress(0.4);

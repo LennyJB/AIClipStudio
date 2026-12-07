@@ -51,7 +51,7 @@ describe('migration 12 : profils de style', () => {
     expect(() => ref.run('r3', 'edited', 'fp1', null, null, null)).toThrow(/UNIQUE/u);
     expect(() =>
       db.prepare(`UPDATE style_references SET source_path = '/autre.mp4' WHERE id = 'r1'`).run(),
-    ).toThrow(/immuables/u);
+    ).toThrow(/immuable/u);
     db.prepare(
       `UPDATE style_references SET label = 'Nouveau', profile_id = 'irl' WHERE id = 'r1'`,
     ).run();

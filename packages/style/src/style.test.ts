@@ -355,6 +355,25 @@ describe('application aux projets : adaptation au passage', () => {
     expect(selectProfile([ref('g1', ['gaming'], 'x')], 'irl')).toBeNull();
   });
 
+  it('profils par jeu : celui du jeu de l’enregistrement, jamais celui d’un autre jeu', () => {
+    const game = (id: string, g: string, at: string) => ({ ...ref(id, ['gaming'], at), gameId: g });
+    const profiles = [
+      ref('gaming', ['gaming'], '2026-01-01'),
+      game('valorant', 'valorant', '2026-03-01'),
+      game('fortnite', 'fortnite', '2026-02-01'),
+      ref('jc', ['just_chatting'], '2026-01-02'),
+    ];
+    expect(selectProfile(profiles, 'gaming', 'valorant')?.profileId).toBe('valorant');
+    expect(selectProfile(profiles, 'gaming', 'fortnite')?.profileId).toBe('fortnite');
+    // Minecraft sans profil validé : le profil Gaming général, pas celui de Valorant (plus récent).
+    expect(selectProfile(profiles, 'gaming', 'minecraft')?.profileId).toBe('gaming');
+    expect(selectProfile(profiles, 'gaming')?.profileId).toBe('gaming');
+    // Passage Just Chatting d'un stream Valorant : profil Just Chatting.
+    expect(selectProfile(profiles, 'just_chatting', 'valorant')?.profileId).toBe('jc');
+    // Seul un profil d'un autre jeu est validé : rien (aucun style emprunté à un autre jeu).
+    expect(selectProfile([game('v', 'valorant', 'x')], 'gaming', 'fortnite')).toBeNull();
+  });
+
   it('valeurs représentables appliquées ; rythme et effets restent des repères', () => {
     const f = editFeatures(
       {},

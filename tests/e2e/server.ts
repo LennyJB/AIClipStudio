@@ -8,7 +8,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,6 +74,71 @@ function createVideo(dir: string): string {
     ],
     { stdio: 'ignore' },
   );
+  return out;
+}
+
+/** Vidéo de référence montée (9:16) : 3 plans de couleurs (coupes nettes), 9 s, avec du son. */
+function createReference(dir: string): string {
+  const out = path.join(dir, 'reference-montage.mp4');
+  execFileSync(
+    FFMPEG,
+    [
+      ...['-v', 'error', '-y', '-nostdin'],
+      ...['-f', 'lavfi', '-i', 'color=c=red:s=180x320:r=30:d=3'],
+      ...['-f', 'lavfi', '-i', 'color=c=0x2060ff:s=180x320:r=30:d=3'],
+      ...['-f', 'lavfi', '-i', 'color=c=green:s=180x320:r=30:d=3'],
+      ...['-f', 'lavfi', '-i', 'sine=f=440:d=9:sample_rate=48000'],
+      ...['-filter_complex', '[0][1][2]concat=n=3:v=1:a=0[v]'],
+      ...['-map', '[v]', '-map', '3:a', '-c:v', 'libx264', '-preset', 'ultrafast'],
+      ...['-pix_fmt', 'yuv420p', '-c:a', 'aac', out],
+    ],
+    { stdio: 'ignore' },
+  );
+  return out;
+}
+
+/**
+ * Vidéo BRUTE correspondante : 5 s avant, la vidéo montée, 5 s après (même son au milieu) ;
+ * l'alignement par le son retrouve chaque plan du montage dans le brut.
+ */
+function createRaw(dir: string, reference: string): string {
+  const out = path.join(dir, 'live-brut.mkv');
+  execFileSync(
+    FFMPEG,
+    [
+      ...['-v', 'error', '-y', '-nostdin'],
+      ...['-f', 'lavfi', '-i', 'color=c=gray:s=180x320:r=30:d=5'],
+      ...['-f', 'lavfi', '-i', 'anoisesrc=d=5:c=pink:r=48000:a=0.05'],
+      ...['-i', reference],
+      ...['-f', 'lavfi', '-i', 'color=c=gray:s=180x320:r=30:d=5'],
+      ...['-f', 'lavfi', '-i', 'anoisesrc=d=5:c=brown:r=48000:a=0.05'],
+      ...['-filter_complex', '[0:v][1:a][2:v][2:a][3:v][4:a]concat=n=3:v=1:a=1[v][a]'],
+      ...['-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'ultrafast'],
+      ...['-pix_fmt', 'yuv420p', '-c:a', 'aac', out],
+    ],
+    { stdio: 'ignore' },
+  );
+  return out;
+}
+
+/**
+ * GROS fichier (`E2E_BIG_UPLOAD_MB`, 300 Mo par défaut) : vidéo valide (index en tête) prolongée
+ * jusqu'à cette taille ; le navigateur l'envoie réellement octet par octet.
+ */
+function createBig(dir: string): string {
+  const out = path.join(dir, 'gros-montage.mp4');
+  execFileSync(
+    FFMPEG,
+    [
+      ...['-v', 'error', '-y', '-nostdin'],
+      ...['-f', 'lavfi', '-i', 'color=c=purple:s=180x320:r=30:d=4'],
+      ...['-f', 'lavfi', '-i', 'sine=f=660:d=4:sample_rate=48000'],
+      ...['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac'],
+      ...['-movflags', '+faststart', out],
+    ],
+    { stdio: 'ignore' },
+  );
+  truncateSync(out, Number(process.env.E2E_BIG_UPLOAD_MB ?? 300) * 1024 * 1024);
   return out;
 }
 
@@ -153,7 +218,22 @@ async function main() {
   await services.runner.idle();
   writeFileSync(
     process.env.E2E_STATE ?? E2E.stateFile,
-    JSON.stringify({ projectId: project, recordingId: rec.id, proposalId: proposal.id }),
+    JSON.stringify({
+      projectId: project,
+      recordingId: rec.id,
+      proposalId: proposal.id,
+      // Fichiers « de l'utilisateur » : HORS du stockage (seule une copie y entre).
+      ...(() => {
+        const disk = mkdtempSync(path.join(tmpdir(), 'acs-e2e-disque-'));
+        const referencePath = createReference(disk);
+        return {
+          referencePath,
+          rawPath: createRaw(disk, referencePath),
+          bigPath: createBig(disk),
+          storageDir: storage,
+        };
+      })(),
+    }),
   );
   await app.listen({ host: '127.0.0.1', port: E2E.apiPort });
   console.warn(`API e2e prête sur ${E2E.apiPort} (projet ${project})`);
