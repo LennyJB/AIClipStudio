@@ -1119,7 +1119,8 @@ export class AnalysisService {
   /** Avancement d'une analyse, avec la vérification que ses entrées n'ont pas changé. */
   async progress(runId: string) {
     const { run } = this.getRun(runId);
-    if (run.mode !== 'claude') throw new AppError('VALIDATION_FAILED', 'Analyse locale : aucun avancement Claude');
+    if (run.mode !== 'claude')
+      throw new AppError('VALIDATION_FAILED', 'Analyse locale : aucun avancement Claude');
     const p = this.progressOf(run);
     let inputsChanged = false;
     try {
@@ -1137,9 +1138,13 @@ export class AnalysisService {
    *    déjà payées relues à 0 $ (même requête), propositions et décisions conservées.
    *  - Le plafond ne dépasse jamais ANALYSIS_MAX_TOTAL_COST_USD ; le coût déjà compté reste tel quel.
    */
-  continueRun(runId: string, body: { extraBudgetUsd: number; acceptBudgetUsd?: number | undefined }) {
+  continueRun(
+    runId: string,
+    body: { extraBudgetUsd: number; acceptBudgetUsd?: number | undefined },
+  ) {
     const { run } = this.getRun(runId);
-    if (run.mode !== 'claude') throw new AppError('VALIDATION_FAILED', 'Seule une analyse avec Claude se poursuit');
+    if (run.mode !== 'claude')
+      throw new AppError('VALIDATION_FAILED', 'Seule une analyse avec Claude se poursuit');
     if (!this.modelProvider()) {
       throw new AppError('CLAUDE_NOT_CONFIGURED', 'ANTHROPIC_API_KEY absente');
     }

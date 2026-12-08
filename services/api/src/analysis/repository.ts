@@ -619,9 +619,7 @@ export class AnalysisRepository {
   listGrants(runId: string): BudgetGrantDto[] {
     return (
       this.db
-        .prepare(
-          'SELECT * FROM analysis_budget_grants WHERE run_id = ? ORDER BY created_at, rowid',
-        )
+        .prepare('SELECT * FROM analysis_budget_grants WHERE run_id = ? ORDER BY created_at, rowid')
         .all(runId) as {
         id: string;
         run_id: string;
