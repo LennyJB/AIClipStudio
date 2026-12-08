@@ -1020,4 +1020,31 @@ describe.skipIf(!enabled)('Analyse avec Claude (faux modèle, aucun appel réel)
       .all(runId) as { f: string }[];
     expect(reused.map((r) => r.f)).toEqual([reserved[0]!.id]);
   });
+
+  it('plafond par défaut relevé dans .env après l’arrêt : la même analyse reste reprenable, sans rien repayer', async () => {
+    const storage = await mkdtemp(path.join(tmpdir(), 'acs-cl-env-'));
+    const dbPath = path.join(storage, 'db.sqlite');
+    await setup(smart, { ANALYSIS_MAX_COST_USD: '0.05' }, openDatabase(dbPath), storage);
+    const rec = await importAndTranscribe();
+    const a = await analyze(rec.id, { acceptBudgetUsd: 0.05 });
+    expect(a.run).toMatchObject({ status: 'budget_exhausted' });
+    await app.close();
+    db.close();
+
+    await setup(smart, { ANALYSIS_MAX_COST_USD: '8' }, openDatabase(dbPath), storage);
+    const p = (
+      await call<{ progress: { continuable: boolean; inputsChanged: boolean } }>(
+        'GET',
+        `/api/analyses/${a.run!.id}/progress`,
+      )
+    ).body.progress;
+    expect(p).toMatchObject({ continuable: true, inputsChanged: false });
+    const ok = await continueRun(a.run!.id, { extraBudgetUsd: 1, acceptBudgetUsd: 1.05 });
+    expect(ok.status).toBe(202);
+    await services.runner.idle();
+    const run = services.analysis.repo.getRun(a.run!.id)!;
+    expect(run.status).toBe('completed');
+    expect(model.calls.filter((c) => c.stage === 'triage')).toHaveLength(0); // repérage conservé
+    expect(model.calls.filter((c) => c.stage === 'deep')).toHaveLength(2);
+  });
 });

@@ -107,7 +107,9 @@ export class ClaudeRunner {
   async run(run: AnalysisRunDto, hctx: JobHandlerContext) {
     const { signal, reportProgress } = hctx;
     const s = this.service;
-    const inp = await s.inputs(run.recordingId);
+    // Empreinte calculée avec le plafond INITIAL de l'analyse (un budget supplémentaire ou un
+    // nouveau plafond par défaut ne change pas ce qui est envoyé).
+    const inp = await s.runInputs(run);
     if (s.claudeInputKey(inp) !== run.inputKey) {
       throw new AppError(
         'CONFLICT',

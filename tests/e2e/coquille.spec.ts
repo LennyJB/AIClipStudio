@@ -29,8 +29,9 @@ test('parcours : liste → enregistrement → étapes, sans aucune requête d’
   await page.goto('/#/enregistrements');
   await expect(page.getByRole('heading', { name: 'Enregistrements', level: 2 })).toBeVisible();
   const table = page.locator('table.recordings-table');
-  await expect(table.locator('tbody tr')).toHaveCount(1);
-  await table.locator('tbody tr .link-button').click();
+  // Le plus récent en tête ; le second est celui arrêté au plafond (reprise.spec).
+  await expect(table.locator('tbody tr')).toHaveCount(2);
+  await table.locator('tbody tr').first().locator('.link-button').click();
   await expect(page).toHaveURL(new RegExp(`#/enregistrements/${state().recordingId}$`));
 
   // 8 étapes avec leur état réel ; l'import est fait.

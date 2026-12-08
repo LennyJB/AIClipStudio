@@ -26,8 +26,8 @@ const FAKE_WORKER = fileURLToPath(new URL('../helpers/fake-whisper-worker.mjs', 
  * Vidéo 320×180, 10 i/s, 180 s : gauche ROUGE, droite BLEUE, zone sensible BLANCHE en haut à
  * droite (E2E.sensitive) ; pistes Micro (440 Hz) et Discord (660 Hz).
  */
-function createVideo(dir: string): string {
-  const out = path.join(dir, 'e2e.mkv');
+function createVideo(dir: string, name = 'e2e.mkv', background = 'blue'): string {
+  const out = path.join(dir, name);
   const z = E2E.sensitive;
   execFileSync(
     FFMPEG,
@@ -39,7 +39,7 @@ function createVideo(dir: string): string {
       '-f',
       'lavfi',
       '-i',
-      'color=c=blue:s=320x180:r=10:d=180',
+      `color=c=${background}:s=320x180:r=10:d=180`,
       '-f',
       'lavfi',
       '-i',
@@ -181,6 +181,27 @@ async function main() {
     if (res.statusCode >= 400) throw new Error(`${method} ${url} : ${res.statusCode} ${res.body}`);
     return res.json<T>();
   };
+  // Enregistrement dont l'analyse s'est arrêtée au plafond (repérage fait, aucune fenêtre
+  // approfondie) : « Continuer l'analyse » (reprise.spec). Importé EN PREMIER, il est le plus
+  // ancien et reste en seconde ligne de la liste.
+  const partialVideo = createVideo(storage, 'e2e-plafond.mkv', 'green');
+  const partialRec = (
+    await call<{ recording: { id: string } }>('POST', '/api/recordings', { path: partialVideo })
+  ).recording;
+  await call('POST', `/api/recordings/${partialRec.id}/transcriptions`, {});
+  await services.runner.idle();
+  const normalBudget = config.analysis.maxCostUsd;
+  config.analysis.maxCostUsd = 0.05; // plafond minuscule, le temps de cette seule analyse
+  const partialRun = (
+    await call<{ run: { id: string } }>('POST', `/api/recordings/${partialRec.id}/analyses`, {
+      mode: 'claude',
+      acceptBudgetUsd: 0.05,
+      review: false,
+    })
+  ).run;
+  await services.runner.idle();
+  config.analysis.maxCostUsd = normalBudget;
+
   const video = createVideo(storage);
   const rec = (
     await call<{ recording: { id: string } }>('POST', '/api/recordings', { path: video })
@@ -222,6 +243,8 @@ async function main() {
       projectId: project,
       recordingId: rec.id,
       proposalId: proposal.id,
+      partialRecordingId: partialRec.id,
+      partialRunId: partialRun.id,
       // Fichiers « de l'utilisateur » : HORS du stockage (seule une copie y entre).
       ...(() => {
         const disk = mkdtempSync(path.join(tmpdir(), 'acs-e2e-disque-'));

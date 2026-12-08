@@ -603,7 +603,12 @@ export class AnalysisService {
     return [...latest.values()].sort((a, b) => a.audioIndex - b.audioIndex);
   }
 
-  async inputs(recordingId: string): Promise<Inputs> {
+  /**
+   * Entrées d'une analyse. `budgetUsd` : plafond retenu dans l'empreinte ; par défaut le plafond
+   * configuré. Pour une analyse EXISTANTE, c'est son plafond initial (`runInputs`) : relever
+   * ANALYSIS_MAX_COST_USD dans .env ne rend pas ses entrées « modifiées ».
+   */
+  async inputs(recordingId: string, opts: { budgetUsd?: number } = {}): Promise<Inputs> {
     const rec = this.recording(recordingId);
     const settings = this.repo.getSettings(recordingId);
     const { framing, status: framingStatus } = await this.framingState(settings);
@@ -623,7 +628,7 @@ export class AnalysisService {
     const config = {
       models: { triage: this.ctx.config.claude.triageModel, deep: this.ctx.config.claude.model },
       effort: this.cfg.effort,
-      budgetUsd: this.cfg.maxCostUsd,
+      budgetUsd: opts.budgetUsd ?? this.cfg.maxCostUsd,
       maxOutputTokens: this.cfg.maxOutputTokens,
       triageMaxOutputTokens: this.cfg.triageMaxOutputTokens,
       triageScope: this.cfg.triageScope,
@@ -740,6 +745,16 @@ export class AnalysisService {
   /* ------------------------------ Demande ------------------------------ */
 
   /** Clé d'une analyse avec Claude : entrées de la préparation + prompts + seuils. */
+  /** Plafond initial d'une analyse (avant tout budget supplémentaire). */
+  initialBudgetOf(run: AnalysisRunDto): number {
+    return this.repo.listGrants(run.id)[0]?.budgetBeforeUsd ?? run.budgetUsd;
+  }
+
+  /** Entrées d'une analyse existante, comparables à son empreinte d'origine. */
+  runInputs(run: AnalysisRunDto): Promise<Inputs> {
+    return this.inputs(run.recordingId, { budgetUsd: this.initialBudgetOf(run) });
+  }
+
   claudeInputKey(inp: Inputs): string {
     return stableHash({
       base: inp.inputKey,
@@ -949,7 +964,7 @@ export class AnalysisService {
       config: inp.config,
       privacy: inp.privacy,
       profiles: inp.profiles,
-      budgetUsd: this.cfg.maxCostUsd,
+      budgetUsd: inp.config['budgetUsd'] as number, // plafond de l’empreinte (initial lors d’une reprise)
     });
     this.repo.markRunning(run.id);
     await this.prepareRun(run, hctx);
@@ -1124,7 +1139,7 @@ export class AnalysisService {
     const p = this.progressOf(run);
     let inputsChanged = false;
     try {
-      inputsChanged = this.claudeInputKey(await this.inputs(run.recordingId)) !== run.inputKey;
+      inputsChanged = this.claudeInputKey(await this.runInputs(run)) !== run.inputKey;
     } catch {
       inputsChanged = true;
     }
@@ -1149,7 +1164,7 @@ export class AnalysisService {
       throw new AppError('CLAUDE_NOT_CONFIGURED', 'ANTHROPIC_API_KEY absente');
     }
     // Entrées modifiées : la reprise échouerait aussitôt (requêtes déjà écrites différentes).
-    if (this.claudeInputKey(await this.inputs(before.recordingId)) !== before.inputKey) {
+    if (this.claudeInputKey(await this.runInputs(before)) !== before.inputKey) {
       throw new AppError(
         'CONFLICT',
         'Les réglages, profils ou transcriptions ont changé depuis cette analyse : elle ne peut pas être poursuivie telle quelle (ses résultats restent consultables)',
@@ -1542,7 +1557,7 @@ export class AnalysisService {
 
   async prepareRun(run: AnalysisRunDto, { signal, reportProgress }: JobHandlerContext) {
     const started = Date.now();
-    const inp = await this.inputs(run.recordingId);
+    const inp = await this.inputs(run.recordingId, { budgetUsd: run.budgetUsd });
     if (inp.inputKey !== run.inputKey) {
       throw new AppError(
         'CONFLICT',
