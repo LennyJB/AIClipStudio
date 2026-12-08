@@ -157,7 +157,7 @@ export function registerAnalysisRoutes(app: FastifyInstance, services: Services)
         .strict(),
       req.body ?? {},
     );
-    return reply.code(202).send(analysis.continueRun(runId, body));
+    return reply.code(202).send(await analysis.continueRun(runId, body));
   });
 
   /** Requêtes exactes de l'analyse (requetes/), écrites avant tout envoi. */

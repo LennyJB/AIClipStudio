@@ -1385,3 +1385,35 @@ ul.proposals > li {
   color: var(--ok);
   font-weight: 600;
 }
+
+/* Avancement d'une analyse avec Claude : chiffres persistés, niveau par niveau. */
+.analysis-stats {
+  display: grid;
+  grid-template-columns: minmax(10rem, max-content) 1fr;
+  gap: 0.35rem 1rem;
+  margin: 0.5rem 0 1rem;
+}
+.analysis-stats dt {
+  color: var(--muted);
+}
+.analysis-stats dd {
+  margin: 0;
+  min-width: 0;
+}
+.analysis-continue {
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 8px);
+  padding: 0.75rem 1rem;
+  margin: 0.5rem 0 1rem;
+}
+.analysis-continue input[type='number'] {
+  width: 7rem;
+}
+@media (max-width: 640px) {
+  .analysis-stats {
+    grid-template-columns: 1fr;
+  }
+  .analysis-stats dd {
+    margin-bottom: 0.4rem;
+  }
+}

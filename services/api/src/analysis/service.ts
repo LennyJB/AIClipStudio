@@ -1138,16 +1138,25 @@ export class AnalysisService {
    *    déjà payées relues à 0 $ (même requête), propositions et décisions conservées.
    *  - Le plafond ne dépasse jamais ANALYSIS_MAX_TOTAL_COST_USD ; le coût déjà compté reste tel quel.
    */
-  continueRun(
+  async continueRun(
     runId: string,
     body: { extraBudgetUsd: number; acceptBudgetUsd?: number | undefined },
   ) {
-    const { run } = this.getRun(runId);
-    if (run.mode !== 'claude')
+    const { run: before } = this.getRun(runId);
+    if (before.mode !== 'claude')
       throw new AppError('VALIDATION_FAILED', 'Seule une analyse avec Claude se poursuit');
     if (!this.modelProvider()) {
       throw new AppError('CLAUDE_NOT_CONFIGURED', 'ANTHROPIC_API_KEY absente');
     }
+    // Entrées modifiées : la reprise échouerait aussitôt (requêtes déjà écrites différentes).
+    if (this.claudeInputKey(await this.inputs(before.recordingId)) !== before.inputKey) {
+      throw new AppError(
+        'CONFLICT',
+        'Les réglages, profils ou transcriptions ont changé depuis cette analyse : elle ne peut pas être poursuivie telle quelle (ses résultats restent consultables)',
+      );
+    }
+    // Relu après l'attente : l'état vérifié est celui du moment de la décision.
+    const { run } = this.getRun(runId);
     const p = this.progressOf(run);
     if (!p.continuable) {
       throw new AppError(

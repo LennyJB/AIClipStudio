@@ -12,6 +12,8 @@ const STATE_ICON: Record<StepState, IconName | null> = {
   error: 'alert',
   blocked: 'lock',
   todo: null,
+  partial: 'clock',
+  stopped: 'stop',
 };
 
 export function StepMarker({ step, index }: { step: WorkflowStep; index: number }) {

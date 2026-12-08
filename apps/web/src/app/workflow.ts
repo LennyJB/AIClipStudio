@@ -17,11 +17,21 @@ import {
   type Recording,
   type ReviewList,
   type TrackOverview,
+  type AnalysisProgress,
 } from '../api';
 import { useJobs } from './data';
 import type { RecordingStep } from './router';
 
-export type StepState = 'todo' | 'running' | 'done' | 'blocked' | 'error';
+export type StepState =
+  | 'todo'
+  | 'running'
+  | 'done'
+  | 'blocked'
+  | 'error'
+  /** Commencée, résultats conservés, candidats restants (plafond atteint, interruption…). */
+  | 'partial'
+  /** Arrêtée à la demande du créateur, résultats conservés. */
+  | 'stopped';
 
 export interface WorkflowStep {
   key:
@@ -40,6 +50,8 @@ export const STEP_STATE_LABELS: Record<StepState, string> = {
   done: 'Terminée',
   blocked: 'Bloquée',
   error: 'En erreur',
+  partial: 'Partiellement analysée',
+  stopped: 'Arrêtée',
 };
 
 export interface WorkflowInputs {
@@ -47,7 +59,14 @@ export interface WorkflowInputs {
   tracks: { tracks: TrackOverview[]; toTranscribe: number[]; unconfirmed: number[] } | null;
   jobs: Job[] | null;
   content: ContentTypesView | null;
-  runs: { status: string; mode: string }[] | null;
+  runs:
+    | {
+        status: string;
+        mode: string;
+        /** État calculé par le serveur à partir des données persistées. */
+        progress?: Pick<AnalysisProgress, 'phase' | 'stopReason' | 'deep' | 'proposals'> | null;
+      }[]
+    | null;
   review: ReviewList | null;
   clips: ClipListItem[] | null;
 }
@@ -145,18 +164,54 @@ export function computeWorkflow(i: WorkflowInputs): WorkflowStep[] {
     latestOfType(i.jobs, 'run_analysis') ?? latestOfType(i.jobs, 'prepare_analysis') ?? null;
   let aState: StepState = transcribed ? 'todo' : 'blocked';
   let aDetail: string | null = transcribed ? null : 'Transcription requise';
+  const latest = claude[0]; // l'API renvoie les analyses de la plus récente à la plus ancienne
   if (aj && isActive(aj)) {
     aState = 'running';
     aDetail = aj.type === 'run_analysis' ? 'Analyse avec Claude' : 'Préparation locale';
-  } else if (claude.some((r) => r.status === 'completed')) {
+  } else if (latest?.progress) {
+    // État calculé côté serveur (statut, fenêtres restantes, dépassement…).
+    const { phase, stopReason, deep, proposals } = latest.progress;
+    const props = `${proposals.total} proposition(s)`;
+    switch (phase) {
+      case 'running':
+        aState = 'running';
+        aDetail = 'Analyse avec Claude';
+        break;
+      case 'awaiting_review':
+        aDetail = 'Requêtes Opus à relire';
+        break;
+      case 'done':
+        aState = 'done';
+        aDetail = `Analyse terminée · ${props}`;
+        break;
+      case 'partial':
+        aState = 'partial';
+        aDetail =
+          stopReason === 'overrun'
+            ? `Dépassement du plafond · ${props}`
+            : `${stopReason === 'budget' ? 'Plafond atteint' : stopReason === 'interrupted' ? 'Interrompue' : 'Fenêtres en échec'} · ${props} · ${deep.remaining} candidat(s) restant(s)`;
+        break;
+      case 'stopped':
+        aState = 'stopped';
+        aDetail = `Arrêtée · ${props}`;
+        break;
+      case 'error':
+        aState = 'error';
+        aDetail = 'Analyse en échec';
+        break;
+      case 'todo':
+        break;
+    }
+  } else if (latest?.status === 'completed') {
     aState = 'done';
     aDetail = 'Analyse terminée';
-  } else if (
-    claude[0] &&
-    ['failed', 'interrupted', 'budget_exhausted'].includes(claude[0].status)
-  ) {
+  } else if (latest?.status === 'budget_exhausted' || latest?.status === 'interrupted') {
+    // Réponse sans état calculé : une analyse arrêtée garde ses résultats, ce n'est pas une erreur.
+    aState = 'partial';
+    aDetail = latest.status === 'budget_exhausted' ? 'Plafond atteint' : 'Interrompue';
+  } else if (latest?.status === 'failed') {
     aState = 'error';
-    aDetail = claude[0].status === 'budget_exhausted' ? 'Budget atteint' : 'Analyse non terminée';
+    aDetail = 'Analyse en échec';
   } else if (local.some((r) => r.status === 'completed')) {
     aDetail = 'Préparation locale prête';
   }
