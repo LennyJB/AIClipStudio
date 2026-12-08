@@ -10,6 +10,7 @@ import {
   readFileSync,
   writeFileSync,
 } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -24,7 +25,7 @@ import {
   ffmpegAvailable,
 } from '../../../tests/helpers/media-fixtures';
 import type { LlmCallDto } from './analysis/calls';
-import type { ProposalDto } from './analysis/proposals';
+import { ProposalRepository, type ProposalDto } from './analysis/proposals';
 import type { AnalysisRunDto, AnalysisWindowDto } from './analysis/repository';
 import { buildApp } from './app';
 import { loadConfig, ROOT_DIR, type AppConfig } from './config';
@@ -751,5 +752,272 @@ describe.skipIf(!enabled)('Analyse avec Claude (faux modèle, aucun appel réel)
     expect(b.calls.map((c) => c.status)).toContain('unknown_cost');
     expect(b.proposals).toHaveLength(1);
     expect(triageCalls).toBe(1);
+  });
+
+  /* ---------------- Reprise : plafond, budget supplémentaire, idempotence ---------------- */
+
+  type Progress = {
+    phase: string;
+    stopReason: string | null;
+    continuable: boolean;
+    deep: { analyzed: number; remaining: number };
+    candidates: { total: number | null };
+    proposals: { total: number };
+    budget: {
+      authorizedUsd: number;
+      spentUsd: number;
+      reservedUsd: number;
+      maxExtraUsd: number;
+      grants: { amountUsd: number; budgetBeforeUsd: number; spentAtGrantUsd: number }[];
+    };
+  };
+  const progressOf = async (runId: string) =>
+    (await call<{ progress: Progress }>('GET', `/api/analyses/${runId}/progress`)).body.progress;
+  const continueRun = (runId: string, body: Record<string, unknown>) =>
+    call<{ run: AnalysisRunDto; error?: { code: string; message: string } }>(
+      'POST',
+      `/api/analyses/${runId}/continue`,
+      body,
+    );
+  /** Appels réellement payés (hors réutilisations à 0 $) d'une analyse, par fenêtre. */
+  const paidDeepByWindow = (runId: string) =>
+    db
+      .prepare(
+        `SELECT window_id AS w, COUNT(*) AS n FROM llm_calls
+         WHERE run_id = ? AND stage = 'deep' AND status <> 'reused' GROUP BY window_id`,
+      )
+      .all(runId) as { w: string; n: number }[];
+
+  /**
+   * Plafond qui laisse passer le repérage et UNE fenêtre Opus, mais pas la seconde : mesuré sur
+   * une analyse témoin (pire cas réservé et coût réel de chaque appel).
+   */
+  async function oneWindowBudget(): Promise<number> {
+    await setup(smart);
+    const rec = await importAndTranscribe();
+    const probe = await analyze(rec.id);
+    const triage = probe.calls.find((c) => c.stage === 'triage')!;
+    const deep = probe.calls.filter((c) => c.stage === 'deep');
+    expect(deep).toHaveLength(2);
+    await app.close();
+    db.close();
+    const b = Math.max(triage.reservedUsd, triage.costUsd + deep[0]!.reservedUsd) + 1e-4;
+    // Le scénario n'a de sens que si la seconde fenêtre ne tient vraiment pas.
+    expect(b).toBeLessThan(triage.costUsd + deep[0]!.costUsd + deep[1]!.reservedUsd);
+    return Math.ceil(b * 1e6) / 1e6;
+  }
+
+  it('plafond atteint en cours d’analyse : partielle, puis « Continuer » avec budget confirmé — rien n’est repayé ni dupliqué, décisions conservées', async () => {
+    const budget = await oneWindowBudget();
+    await setup(smart, { ANALYSIS_MAX_COST_USD: String(budget) });
+    const rec = await importAndTranscribe();
+    const a = await analyze(rec.id, { acceptBudgetUsd: budget });
+    expect(a.run).toMatchObject({ status: 'budget_exhausted' });
+    expect(a.windows.map((w) => w.status).sort()).toEqual(['analyzed', 'skipped']);
+    const runId = a.run!.id;
+    const p1 = await progressOf(runId);
+    expect(p1).toMatchObject({
+      phase: 'partial',
+      stopReason: 'budget',
+      continuable: true,
+      deep: { analyzed: 1, remaining: 1 },
+      candidates: { total: 2 },
+    });
+    expect(p1.budget.spentUsd + p1.budget.reservedUsd).toBeLessThanOrEqual(budget + 1e-9);
+    const callsBefore = model.calls.length;
+    const spentBefore = a.run!.spentUsd;
+    const proposalIdsBefore = a.proposals.map((p) => p.id);
+
+    // Décision du créateur sur une proposition déjà obtenue (si la première fenêtre en a donné).
+    const items = (
+      await call<{ items: { proposal: { id: string } }[] }>(
+        'GET',
+        `/api/recordings/${rec.id}/proposals`,
+      )
+    ).body.items;
+    const decided = items[0]?.proposal.id ?? null;
+    expect(decided).not.toBeNull(); // la première fenêtre a donné le clip
+    if (decided) {
+      const d = await call('POST', `/api/proposals/${decided}/decision`, {
+        requestId: randomUUID(),
+        decision: 'accepted',
+        comment: 'gardé avant la reprise',
+      });
+      expect(d.status).toBe(200);
+    }
+
+    // Sans confirmation du nouveau plafond : refus, aucun appel.
+    const unconfirmed = await continueRun(runId, { extraBudgetUsd: 1 });
+    expect(unconfirmed.status).toBe(400);
+    expect(unconfirmed.body.error?.code).toBe('BUDGET_NOT_CONFIRMED');
+    const wrong = await continueRun(runId, { extraBudgetUsd: 1, acceptBudgetUsd: budget });
+    expect(wrong.body.error?.code).toBe('BUDGET_NOT_CONFIRMED');
+    // Au-delà du plafond total (15 $ par défaut) : refus.
+    const tooMuch = await continueRun(runId, {
+      extraBudgetUsd: 15,
+      acceptBudgetUsd: budget + 15,
+    });
+    expect(tooMuch.status).toBe(400);
+    expect(tooMuch.body.error?.code).toBe('VALIDATION_FAILED');
+    await services.runner.idle();
+    expect(model.calls).toHaveLength(callsBefore);
+    expect(services.analysis.repo.getRun(runId)!.budgetUsd).toBe(budget);
+
+    // Reprise confirmée : MÊME analyse, seul le candidat restant part chez Opus.
+    const total = Math.round((budget + 1) * 1e6) / 1e6;
+    const ok = await continueRun(runId, { extraBudgetUsd: 1, acceptBudgetUsd: total });
+    expect(ok.status).toBe(202);
+    expect(ok.body.run.id).toBe(runId);
+    await services.runner.idle();
+    const after = services.analysis.repo.getRun(runId)!;
+    expect(after.status).toBe('completed');
+    expect(after.budgetUsd).toBeCloseTo(total, 9);
+    expect(after.spentUsd).toBeGreaterThanOrEqual(spentBefore); // jamais remis à zéro
+    expect(after.spentUsd + after.reservedUsd).toBeLessThanOrEqual(total + 1e-9);
+    const newCalls = model.calls.slice(callsBefore);
+    expect(newCalls.map((c) => c.stage)).toEqual(['deep']); // ni repérage, ni fenêtre déjà faite
+    expect(paidDeepByWindow(runId).every((x) => x.n === 1)).toBe(true);
+    expect(paidDeepByWindow(runId)).toHaveLength(2);
+
+    // Rien n'est perdu ni dupliqué ; la décision est intacte.
+    // Toutes, y compris celles fusionnées par la consolidation.
+    const proposals = new ProposalRepository(db).listProposals(runId, { includeMerged: true });
+    for (const id of proposalIdsBefore) expect(proposals.map((p) => p.id)).toContain(id);
+    // La nouvelle proposition (même moment, autre fenêtre) est fusionnée DANS celle déjà jugée,
+    // jamais l'inverse : la reprise ne cache rien de ce que le créateur a vu.
+    const fresh = proposals.filter((p) => !proposalIdsBefore.includes(p.id));
+    for (const p of fresh) if (p.mergedIntoId) expect(p.mergedIntoId).toBe(decided);
+    // Garde-fou en base : une proposition rattachée à la revue n'est jamais fusionnée.
+    new ProposalRepository(db).applyConsolidation(
+      runId,
+      new Map([[decided!, fresh[0]?.id ?? decided!]]),
+    );
+    expect(
+      new ProposalRepository(db)
+        .listProposals(runId, { includeMerged: true })
+        .find((p) => p.id === decided)?.mergedIntoId,
+    ).toBeNull();
+    const keys = proposals.map((p) => `${p.windowId}:${p.srcStartMs}:${p.srcEndMs}`);
+    expect(new Set(keys).size).toBe(keys.length);
+    if (decided) {
+      const item = (
+        await call<{ state: string; proposal: { mergedIntoId: string | null } }>(
+          'GET',
+          `/api/proposals/${decided}`,
+        )
+      ).body;
+      expect(item.state).toBe('accepted');
+      expect(item.proposal.mergedIntoId).toBeNull();
+    }
+    const p2 = await progressOf(runId);
+    expect(p2).toMatchObject({ phase: 'done', continuable: false, deep: { remaining: 0 } });
+    expect(p2.budget.grants).toEqual([
+      expect.objectContaining({
+        amountUsd: 1,
+        budgetBeforeUsd: budget,
+        spentAtGrantUsd: spentBefore,
+      }),
+    ]);
+    // Plus rien à analyser : une nouvelle reprise est refusée (aucun appel inutile).
+    const none = await continueRun(runId, { extraBudgetUsd: 0, acceptBudgetUsd: total });
+    expect(none.status).toBe(409);
+    expect(none.body.error?.message).toMatch(/Aucun candidat ne reste/);
+    // Le coût et le budget ne peuvent pas être abaissés, même directement en base.
+    expect(() =>
+      db.prepare('UPDATE analysis_runs SET spent_usd = 0 WHERE id = ?').run(runId),
+    ).toThrow(/jamais remis à zéro/);
+    expect(() =>
+      db.prepare('UPDATE analysis_runs SET budget_usd = 1 WHERE id = ?').run(runId),
+    ).toThrow(/ne peut pas baisser/);
+  });
+
+  it('reprises simultanées : une seule est acceptée, aucun appel en double', async () => {
+    await setup(smart, { ANALYSIS_MAX_COST_USD: '0.05' });
+    const rec = await importAndTranscribe();
+    const a = await analyze(rec.id, { acceptBudgetUsd: 0.05 });
+    expect(a.run).toMatchObject({ status: 'budget_exhausted' });
+    const body = { extraBudgetUsd: 2, acceptBudgetUsd: 2.05 };
+    const [x, y] = await Promise.all([continueRun(a.run!.id, body), continueRun(a.run!.id, body)]);
+    expect([x.status, y.status].sort()).toEqual([202, 409]);
+    await services.runner.idle();
+    const run = services.analysis.repo.getRun(a.run!.id)!;
+    expect(run.status).toBe('completed');
+    expect(run.budgetUsd).toBeCloseTo(2.05, 9); // un seul accord appliqué
+    expect(services.analysis.repo.listGrants(run.id)).toHaveLength(1);
+    expect(paidDeepByWindow(run.id).every((r) => r.n === 1)).toBe(true);
+    expect(model.calls.filter((c) => c.stage === 'triage')).toHaveLength(1);
+  });
+
+  it('appel réussi chez Claude mais application arrêtée avant l’enregistrement : réponse récupérée, jamais repayée', async () => {
+    const storage = await mkdtemp(path.join(tmpdir(), 'acs-cl-saved-'));
+    const dbPath = path.join(storage, 'db.sqlite');
+    await setup(smart, {}, openDatabase(dbPath), storage);
+    const rec = await importAndTranscribe();
+    // L'enregistrement du résultat Opus échoue (simulation d'un arrêt juste après la réponse).
+    const { LlmCallRepository } = await import('./analysis/calls');
+    const original = LlmCallRepository.prototype.finalize;
+    let crashed = false;
+    LlmCallRepository.prototype.finalize = function (this: unknown, id, fin) {
+      const row = db.prepare('SELECT stage FROM llm_calls WHERE id = ?').get(id) as {
+        stage: string;
+      };
+      if (row.stage === 'deep' && !crashed) {
+        crashed = true;
+        throw new Error('arrêt simulé avant l’enregistrement');
+      }
+      return original.call(this as InstanceType<typeof LlmCallRepository>, id, fin);
+    } as typeof original;
+    try {
+      await analyze(rec.id);
+    } finally {
+      LlmCallRepository.prototype.finalize = original;
+    }
+    expect(crashed).toBe(true);
+    const runId = (
+      db.prepare("SELECT id FROM analysis_runs WHERE mode = 'claude'").get() as {
+        id: string;
+      }
+    ).id;
+    const reserved = db
+      .prepare("SELECT id, request_rel_path FROM llm_calls WHERE status = 'reserved'")
+      .all() as { id: string; request_rel_path: string }[];
+    expect(reserved).toHaveLength(1); // démarré, jamais considéré comme terminé
+    const resp = path.join(
+      storage,
+      reserved[0]!.request_rel_path.replace('.request.json', '.response.json'),
+    );
+    expect(existsSync(resp)).toBe(true); // la réponse payée est sur disque
+    const deepPaid = model.calls.filter((c) => c.stage === 'deep').length;
+    await app.close();
+    db.close();
+
+    // Redémarrage : l'appel est récupéré avec son coût réel, puis réutilisé à 0 $.
+    await setup(smart, {}, openDatabase(dbPath), storage);
+    const recovered = db
+      .prepare('SELECT status, cost_usd, response_rel_path FROM llm_calls WHERE id = ?')
+      .get(reserved[0]!.id) as { status: string; cost_usd: number; response_rel_path: string };
+    expect(recovered.status).toBe('succeeded');
+    expect(recovered.cost_usd).toBeGreaterThan(0);
+    expect(recovered.response_rel_path).toMatch(/\.response\.json$/);
+    const p = await progressOf(runId);
+    expect(p.continuable).toBe(true);
+    expect(p.phase).not.toBe('running');
+    const run = services.analysis.repo.getRun(runId)!;
+    const ok = await continueRun(runId, { extraBudgetUsd: 0, acceptBudgetUsd: run.budgetUsd });
+    expect(ok.status).toBe(202);
+    await services.runner.idle();
+    expect(services.analysis.repo.getRun(runId)!.status).toBe('completed');
+    // Après le redémarrage, seule la fenêtre jamais traitée part chez Opus ; la réponse
+    // récupérée est relue à 0 $.
+    expect(model.calls.filter((c) => c.stage === 'deep')).toHaveLength(1);
+    expect(model.calls.filter((c) => c.stage === 'triage')).toHaveLength(0);
+    expect(deepPaid).toBe(1);
+    expect(paidDeepByWindow(runId).every((x) => x.n === 1)).toBe(true);
+    const reused = db
+      .prepare(
+        "SELECT reused_from_call_id AS f FROM llm_calls WHERE run_id = ? AND stage = 'deep' AND status = 'reused'",
+      )
+      .all(runId) as { f: string }[];
+    expect(reused.map((r) => r.f)).toEqual([reserved[0]!.id]);
   });
 });

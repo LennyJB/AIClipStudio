@@ -1168,8 +1168,9 @@ export class AnalysisService {
             : 'Aucun candidat ne reste à analyser',
       );
     }
-    const extra = Math.round(body.extraBudgetUsd * 1e4) / 1e4;
-    const newTotal = Math.round((run.budgetUsd + extra) * 1e4) / 1e4;
+    // Montants au millionième de dollar : le plafond confirmé est exactement celui appliqué.
+    const extra = Math.round(body.extraBudgetUsd * 1e6) / 1e6;
+    const newTotal = Math.round((run.budgetUsd + extra) * 1e6) / 1e6;
     if (extra < 0) throw new AppError('VALIDATION_FAILED', 'Budget supplémentaire négatif');
     if (newTotal > this.cfg.maxTotalCostUsd + 1e-9) {
       throw new AppError(

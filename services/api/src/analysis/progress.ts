@@ -66,6 +66,7 @@ export function analysisPhase({ run, windows }: PhaseInput): PhaseResult {
       ['partial', 'stopped', 'error'].includes(phase) &&
       leftover &&
       run.overrunUsd <= 0 &&
+      stopReason !== 'overrun' &&
       run.error?.code !== SUPERSEDED,
   });
 
