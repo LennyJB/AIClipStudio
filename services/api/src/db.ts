@@ -1230,6 +1230,26 @@ export const MIGRATIONS: readonly Migration[] = [
       BEGIN SELECT RAISE(ABORT, 'analysis_runs : les coûts d’une analyse ne sont jamais remis à zéro'); END;
     `,
   },
+  {
+    version: 18,
+    name: 'analysis_windows_built',
+    sql: `
+      -- Fenêtres construites : posé dans la MÊME transaction que l'insertion des fenêtres, même
+      -- quand il n'y en a aucune. Distingue « pas encore construites » de « construites, zéro
+      -- candidat » (window_count vaut 0 dans les deux cas). Jamais effacé une fois posé.
+      ALTER TABLE analysis_runs ADD COLUMN windows_built_at TEXT;
+      -- Analyses existantes : construites si des fenêtres existent, si l'analyse s'est terminée
+      -- normalement (impossible sans construction), ou si elle a atteint l'analyse approfondie.
+      UPDATE analysis_runs SET windows_built_at = COALESCE(completed_at, updated_at)
+      WHERE EXISTS (SELECT 1 FROM analysis_windows w WHERE w.run_id = analysis_runs.id)
+         OR status = 'completed'
+         OR stage IN ('deep', 'consolidate', 'awaiting_review');
+      CREATE TRIGGER analysis_runs_windows_built_kept BEFORE UPDATE OF windows_built_at ON analysis_runs
+      WHEN OLD.windows_built_at IS NOT NULL
+        AND (NEW.windows_built_at IS NULL OR NEW.windows_built_at <> OLD.windows_built_at)
+      BEGIN SELECT RAISE(ABORT, 'analysis_runs : la construction des fenêtres ne s’efface pas'); END;
+    `,
+  },
 ];
 
 export function openDatabase(

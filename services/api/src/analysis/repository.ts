@@ -105,6 +105,8 @@ export interface AnalysisRunDto {
   reservedUsd: number;
   outputRelDir: string | null;
   windowCount: number;
+  /** Fenêtres construites (même zéro) : null tant que le repérage n'est pas terminé. */
+  windowsBuiltAt: string | null;
   preparedFromRunId: string | null;
   streamSummary: string | null;
   forceRecall: boolean;
@@ -139,6 +141,7 @@ interface RunRow {
   reserved_usd: number;
   output_rel_dir: string | null;
   window_count: number;
+  windows_built_at: string | null;
   prepared_from_run_id: string | null;
   stream_summary: string | null;
   force_recall: number;
@@ -171,6 +174,7 @@ const toRun = (r: RunRow): AnalysisRunDto => ({
   reservedUsd: r.reserved_usd,
   outputRelDir: r.output_rel_dir,
   windowCount: r.window_count,
+  windowsBuiltAt: r.windows_built_at,
   preparedFromRunId: r.prepared_from_run_id,
   streamSummary: r.stream_summary,
   forceRecall: r.force_recall === 1,
@@ -461,7 +465,10 @@ export class AnalysisRepository {
         });
       }
       this.db
-        .prepare(`UPDATE analysis_runs SET window_count = ?, updated_at = ${NOW} WHERE id = ?`)
+        .prepare(
+          `UPDATE analysis_runs SET window_count = ?, windows_built_at = COALESCE(windows_built_at, ${NOW}),
+             updated_at = ${NOW} WHERE id = ?`,
+        )
         .run(windows.length, runId);
     })();
   }
@@ -531,7 +538,8 @@ export class AnalysisRepository {
       this.db
         .prepare(
           `UPDATE analysis_runs SET status = 'completed', stage = 'prepared', estimate_json = ?,
-             output_rel_dir = ?, window_count = ?, completed_at = ${NOW}, updated_at = ${NOW} WHERE id = ?`,
+             output_rel_dir = ?, window_count = ?, windows_built_at = COALESCE(windows_built_at, ${NOW}),
+             completed_at = ${NOW}, updated_at = ${NOW} WHERE id = ?`,
         )
         .run(JSON.stringify(data.estimate), data.outputRelDir, data.windows.length, id);
     })();

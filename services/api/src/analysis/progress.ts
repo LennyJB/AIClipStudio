@@ -34,7 +34,10 @@ export type StopReason =
 export const REMAINING_STATUSES = ['pending', 'prepared', 'skipped', 'failed'] as const;
 
 export interface PhaseInput {
-  run: Pick<AnalysisRunDto, 'mode' | 'status' | 'stage' | 'error' | 'overrunUsd' | 'config'>;
+  run: Pick<
+    AnalysisRunDto,
+    'mode' | 'status' | 'stage' | 'error' | 'overrunUsd' | 'config' | 'windowsBuiltAt'
+  >;
   windows: WindowCounts;
 }
 
@@ -43,7 +46,10 @@ export interface PhaseResult {
   stopReason: StopReason | null;
   /** Fenêtres restant à analyser par Opus. */
   remaining: number;
-  /** Fenêtres construites (faux si l'analyse s'est arrêtée avant, pendant le repérage). */
+  /**
+   * Fenêtres construites, d'après l'indicateur persistant `windows_built_at` (migration 18) et
+   * non d'après leur nombre : une analyse peut construire ZÉRO fenêtre (aucun candidat).
+   */
   windowsBuilt: boolean;
   /** Une reprise sur CETTE analyse a du sens (travail restant, aucun dépassement réel). */
   continuable: boolean;
@@ -55,8 +61,12 @@ export function remainingOf(w: WindowCounts): number {
 
 export function analysisPhase({ run, windows }: PhaseInput): PhaseResult {
   const remaining = remainingOf(windows);
-  const windowsBuilt = windows.total > 0;
+  const windowsBuilt = run.windowsBuiltAt !== null;
+  // Travail restant : des candidats à analyser, ou le repérage / la construction à terminer.
   const leftover = remaining > 0 || !windowsBuilt;
+  // Arrêtée avant sa fin normale : la reprendre termine la consolidation, même sans candidat
+  // restant (aucun appel payant dans ce cas).
+  const unfinished = ['interrupted', 'cancelled', 'failed'].includes(run.status);
   const result = (phase: AnalysisPhase, stopReason: StopReason | null): PhaseResult => ({
     phase,
     stopReason,
@@ -64,7 +74,7 @@ export function analysisPhase({ run, windows }: PhaseInput): PhaseResult {
     windowsBuilt,
     continuable:
       ['partial', 'stopped', 'error'].includes(phase) &&
-      leftover &&
+      (leftover || unfinished) &&
       run.overrunUsd <= 0 &&
       stopReason !== 'overrun' &&
       run.error?.code !== SUPERSEDED,

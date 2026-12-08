@@ -18,6 +18,7 @@ const input = (
     error: null,
     overrunUsd: 0,
     config: {},
+    windowsBuiltAt: '2026-01-01 00:00:00',
     ...run,
   } as PhaseInput['run'],
   windows: counts(byStatus),
@@ -61,9 +62,12 @@ describe('état d’une analyse (calculé sur les données persistées)', () => 
     });
   });
 
-  it('plafond atteint pendant le repérage (aucune fenêtre) : partielle, reprise possible', () => {
-    expect(analysisPhase(input({ status: 'budget_exhausted' }))).toMatchObject({
+  it('plafond atteint pendant le repérage (fenêtres pas encore construites) : partielle, reprise possible', () => {
+    expect(
+      analysisPhase(input({ status: 'budget_exhausted', windowsBuiltAt: null })),
+    ).toMatchObject({
       phase: 'partial',
+      stopReason: 'budget',
       windowsBuilt: false,
       continuable: true,
     });
@@ -138,6 +142,57 @@ describe('état d’une analyse (calculé sur les données persistées)', () => 
     expect(analysisPhase(input({ status: 'completed' }, { analyzed: 4 }))).toMatchObject({
       phase: 'done',
       continuable: false,
+    });
+  });
+
+  it('terminée avec zéro candidat (fenêtres construites, aucune trouvée) : terminée, pas partielle', () => {
+    expect(analysisPhase(input({ status: 'completed' }))).toEqual({
+      phase: 'done',
+      stopReason: null,
+      remaining: 0,
+      windowsBuilt: true,
+      continuable: false,
+    });
+    // Idem si le plafond a été touché juste après une construction vide : rien à reprendre.
+    expect(analysisPhase(input({ status: 'budget_exhausted' }))).toMatchObject({
+      phase: 'done',
+      continuable: false,
+    });
+  });
+
+  it('zéro fenêtre ne suffit pas à conclure : seul l’indicateur persistant fait foi', () => {
+    // Mêmes compteurs (0 fenêtre), indicateur différent → états différents.
+    expect(analysisPhase(input({ status: 'completed', windowsBuiltAt: null }))).toMatchObject({
+      phase: 'partial',
+      stopReason: 'failed_windows',
+      windowsBuilt: false,
+      continuable: true,
+    });
+    expect(analysisPhase(input({ status: 'completed' }))).toMatchObject({ phase: 'done' });
+  });
+
+  it('interrompue avant la construction des fenêtres : partielle et reprenable', () => {
+    expect(analysisPhase(input({ status: 'interrupted', windowsBuiltAt: null }))).toEqual({
+      phase: 'partial',
+      stopReason: 'interrupted',
+      remaining: 0,
+      windowsBuilt: false,
+      continuable: true,
+    });
+    expect(analysisPhase(input({ status: 'cancelled', windowsBuiltAt: null }))).toMatchObject({
+      phase: 'stopped',
+      windowsBuilt: false,
+      continuable: true,
+    });
+  });
+
+  it('interrompue après une construction vide : reprenable pour terminer la consolidation', () => {
+    expect(analysisPhase(input({ status: 'interrupted' }))).toMatchObject({
+      phase: 'partial',
+      stopReason: 'interrupted',
+      remaining: 0,
+      windowsBuilt: true,
+      continuable: true,
     });
   });
 });

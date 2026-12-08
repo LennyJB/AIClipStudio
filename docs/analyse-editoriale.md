@@ -377,7 +377,13 @@ l'analyse » de l'étape Analyse) reprend **la même analyse** :
 - **Rien n'est remis à zéro** : le coût déjà compté reste tel quel. Chaque supplément est inscrit
   dans `analysis_budget_grants` (montant, plafond avant/après, coût déjà compté), table **immuable**.
   Des déclencheurs refusent toute baisse de `budget_usd`, `spent_usd` ou `overrun_usd` (migration 17).
-- **Rien n'est repayé** : le repérage n'est pas rejoué si les fenêtres existent déjà (une tranche
+- **Fenêtres construites : un indicateur persistant** (`windows_built_at`, migration 18), posé dans
+  la même transaction que l'insertion des fenêtres, **même quand il n'y en a aucune**, et jamais
+  effacé (déclencheur). Zéro fenêtre ne suffit donc pas à conclure : une analyse terminée sans
+  aucun candidat est « Terminée » (0 candidat, rien à reprendre), tandis qu'une analyse arrêtée
+  pendant le repérage (indicateur absent) est « Partiellement analysée », candidats « inconnus »,
+  et sa reprise refait le repérage puis construit les fenêtres.
+- **Rien n'est repayé** : le repérage n'est pas rejoué si les fenêtres sont déjà construites (une tranche
   en échec n'est pas retentée pour rien, et le résumé du live reste celui des requêtes Opus
   écrites). Les fenêtres déjà approfondies (`analyzed`, `refused`, `truncated`) ne sont jamais
   renvoyées. Seules repartent, par ordre de priorité, les fenêtres `pending`, `prepared`,

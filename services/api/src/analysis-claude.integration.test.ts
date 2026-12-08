@@ -807,6 +807,71 @@ describe.skipIf(!enabled)('Analyse avec Claude (faux modèle, aucun appel réel)
     return Math.ceil(b * 1e6) / 1e6;
   }
 
+  it('terminée avec zéro candidat : « Terminée », jamais « Partiellement analysée », rien à reprendre', async () => {
+    // Aucun signal local retenu (seuil 1) et un repérage vide : zéro fenêtre construite.
+    const none: Script = () => ({ kind: 'json', value: { moments: [], streamSummary: '' } });
+    await setup(none, { ANALYSIS_LOCAL_MIN_SCORE: '1' });
+    const rec = await importAndTranscribe();
+    const a = await analyze(rec.id);
+    expect(a.run).toMatchObject({ status: 'completed', windowCount: 0 });
+    expect(a.run!.windowsBuiltAt).not.toBeNull();
+    expect(a.windows).toEqual([]);
+    expect(model.calls.filter((c) => c.stage === 'deep')).toHaveLength(0);
+    const p = await progressOf(a.run!.id);
+    expect(p).toMatchObject({ phase: 'done', stopReason: null, continuable: false });
+    expect(p.candidates.total).toBe(0); // construit et vide, pas « inconnu »
+    const c = await continueRun(a.run!.id, {
+      extraBudgetUsd: 0,
+      acceptBudgetUsd: a.run!.budgetUsd,
+    });
+    expect(c.status).toBeGreaterThanOrEqual(400); // rien à reprendre
+  });
+
+  it('interrompue pendant le repérage (fenêtres pas encore construites) : partielle, reprenable, puis terminée', async () => {
+    const storage = await mkdtemp(path.join(tmpdir(), 'acs-cl-triage-'));
+    const dbPath = path.join(storage, 'db.sqlite');
+    let hang = true;
+    const flaky: Script = (req, i) =>
+      req.stage === 'triage' && hang ? { kind: 'hang' } : smart(req, i);
+    await setup(flaky, {}, openDatabase(dbPath), storage);
+    const rec = await importAndTranscribe();
+    const r = await call<{ run: AnalysisRunDto }>('POST', `/api/recordings/${rec.id}/analyses`, {
+      mode: 'claude',
+      acceptBudgetUsd: 5,
+      review: false,
+    });
+    const runId = r.body.run.id;
+    while (!model.calls.some((c) => c.stage === 'triage'))
+      await new Promise((x) => setTimeout(x, 20));
+    await app.close(); // arrêt pendant le repérage : aucune fenêtre construite
+    db.close();
+
+    hang = false;
+    await setup(flaky, {}, openDatabase(dbPath), storage);
+    const interrupted = services.analysis.repo.getRun(runId)!;
+    expect(interrupted).toMatchObject({
+      status: 'interrupted',
+      windowCount: 0,
+      windowsBuiltAt: null,
+    });
+    const p = await progressOf(runId);
+    expect(p).toMatchObject({ phase: 'partial', stopReason: 'interrupted', continuable: true });
+    expect(p.candidates.total).toBeNull(); // pas encore connu, jamais « 0 »
+
+    const c = await continueRun(runId, {
+      extraBudgetUsd: 0,
+      acceptBudgetUsd: interrupted.budgetUsd,
+    });
+    expect(c.status).toBe(202);
+    expect(c.body.run.id).toBe(runId); // la même analyse reprend
+    await services.runner.idle();
+    const done = services.analysis.repo.getRun(runId)!;
+    expect(done.status).toBe('completed');
+    expect(done.windowsBuiltAt).not.toBeNull();
+    expect(done.windowCount).toBeGreaterThan(0);
+    expect(await progressOf(runId)).toMatchObject({ phase: 'done', continuable: false });
+  });
+
   it('plafond atteint en cours d’analyse : partielle, puis « Continuer » avec budget confirmé — rien n’est repayé ni dupliqué, décisions conservées', async () => {
     const budget = await oneWindowBudget();
     await setup(smart, { ANALYSIS_MAX_COST_USD: String(budget) });

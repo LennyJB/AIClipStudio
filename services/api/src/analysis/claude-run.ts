@@ -131,14 +131,17 @@ export class ClaudeRunner {
     reportProgress(0.05);
 
     try {
-      // Reprise : si les fenêtres de CETTE analyse existent déjà, le repérage est terminé. Il
-      // n'est pas rejoué (une tranche en échec serait repayée pour rien, et le résumé du live,
-      // déjà écrit dans les requêtes Opus, changerait).
-      const existingWindows = s.repo.listWindows(run.id);
+      // Reprise : si les fenêtres de CETTE analyse ont été construites (indicateur persistant,
+      // vrai même pour zéro fenêtre), le repérage est terminé. Il n'est pas rejoué (une tranche
+      // en échec serait repayée pour rien, et le résumé du live, déjà écrit dans les requêtes
+      // Opus, changerait).
+      const current = s.repo.getRun(run.id)!;
+      const built = current.windowsBuiltAt !== null;
+      const existingWindows = built ? s.repo.listWindows(run.id) : [];
       let streamSummary: string | null;
       const zones: TriageZone[] = [];
-      if (existingWindows.length) {
-        streamSummary = s.repo.getRun(run.id)?.streamSummary ?? null;
+      if (built) {
+        streamSummary = current.streamSummary;
         this.ctx.log.info(
           { runId: run.id, windows: existingWindows.length },
           'Reprise : repérage déjà fait, fenêtres existantes réutilisées',
@@ -196,10 +199,9 @@ export class ClaudeRunner {
 
       // 2. Fenêtres (créées une seule fois ; une reprise réutilise les mêmes).
       s.repo.setStage(run.id, 'windows');
-      let windows = existingWindows;
-      if (!windows.length) {
-        windows = await this.createWindows(run, inp, c, zones, relDir, signal);
-      }
+      const windows = built
+        ? existingWindows
+        : await this.createWindows(run, inp, c, zones, relDir, signal);
       // Toutes les requêtes Opus (fenêtres à signaux ET fenêtres nées du repérage, avec le
       // résumé réel) sont écrites AVANT le premier appel Opus.
       const deepReqs = await this.recordDeepRequests(inp, c, windows, streamSummary, relDir);

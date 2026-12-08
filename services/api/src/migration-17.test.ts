@@ -24,6 +24,8 @@ describe('migration 17 : accords de budget, coûts jamais remis à zéro', () =>
     const db = openDatabase(':memory:', MIGRATIONS.slice(0, 16));
     seed(db);
     expect(migrate(db, MIGRATIONS.slice(0, 17))).toEqual([17]);
+    // Le dépôt lit le schéma courant : on applique les migrations suivantes.
+    migrate(db, MIGRATIONS);
     const repo = new AnalysisRepository(db);
     const run = repo.getRun('run')!;
     expect(run).toMatchObject({ status: 'budget_exhausted', budgetUsd: 5, spentUsd: 4.97 });
