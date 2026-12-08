@@ -243,6 +243,8 @@ Tarifs vérifiés le 23/11/2026 sur la [page officielle](https://platform.claude
 - **Plafond de réservation** (`ANALYSIS_MAX_COST_USD`, 5 $) : la base refuse toute écriture où
   `dépensé + réservé > budget` (contrainte `CHECK`), en plus du contrôle applicatif de la 4b.
   Ce qu'il garantit et ne garantit pas : § 11.3.
+- **Plafond total par analyse** (`ANALYSIS_MAX_TOTAL_COST_USD`, 15 $) : limite des budgets
+  supplémentaires accordés lors d'une reprise (« Continuer l'analyse », § 11.3).
 - Les jetons de texte sont estimés localement (1 jeton pour 3 octets) ; la taille du prompt
   système est une hypothèse. Les comptes réels seront mesurés à l'étape 4b.
 
@@ -331,9 +333,9 @@ migrations 1 à 3 ne sont pas modifiées.
 | 401, 403, 402, plafond du compte           | Toute l'analyse s'arrête                                                                                                                                    |
 | JSON invalide (réponse complète)           | **Une** nouvelle tentative, réservée à part                                                                                                                 |
 | Sortie tronquée (`max_tokens`)             | Fenêtre `truncated`, coût compté, pas de nouvelle tentative                                                                                                 |
-| Coupure après l'envoi, arrêt du serveur    | Appel `unknown_cost` : sa réservation entière est comptée (prudence)                                                                                        |
+| Coupure après l'envoi, arrêt du serveur    | Réponse déjà écrite sur disque : appel récupéré au démarrage avec son coût réel, puis relu à 0 $. Sinon `unknown_cost` : réservation entière comptée        |
 | Coût réel > marge restante sous le plafond | Excédent consigné dans `overrun_usd`, analyse arrêtée (`budget_exhausted`, code `BUDGET_OVERRUN`), coût réel affiché en entier                              |
-| Plafond atteint                            | Statut `budget_exhausted` (code `BUDGET_EXHAUSTED`), fenêtres restantes `skipped`, résultats conservés                                                      |
+| Plafond atteint                            | Statut `budget_exhausted` (code `BUDGET_EXHAUSTED`), fenêtres restantes `skipped`, résultats conservés ; état « Partiellement analysée », reprise possible  |
 
 #### Ce que le plafond garantit, et ce qu'il ne garantit pas
 
@@ -357,10 +359,63 @@ Ce qu'on voit en cas de dépassement : `overrun_usd` > 0 sur l'analyse, coût r�
 les appels dont le coût a dépassé leur réservation. Les coûts affichés sont **calculés** (jetons
 renvoyés par l'API × tarifs versionnés) : **la facture d'Anthropic fait foi**.
 
-Une analyse arrêtée par le budget compte comme terminée : la relancer sans `--force` ne dépense
-rien. `--force` lance une **nouvelle** analyse, avec un nouveau plafond (après une nouvelle
-confirmation) ; les réponses déjà obtenues y sont relues pour 0 $. Le plafond est donc **par
+Une analyse arrêtée par le budget n'est pas relancée d'office : la relancer sans `--force` ne
+dépense rien. Pour aller plus loin, on la **poursuit** (section suivante) plutôt que d'en créer une
+nouvelle. `--force` lance toujours une **nouvelle** analyse, avec un nouveau plafond (après une
+nouvelle confirmation) ; les réponses déjà obtenues y sont relues pour 0 $. Le plafond est **par
 analyse** ; le coût cumulé d'un enregistrement est visible avec `--costs`.
+
+#### Reprise d'une analyse (« Continuer l'analyse »)
+
+`POST /api/analyses/:runId/continue` `{ extraBudgetUsd, acceptBudgetUsd }` (bouton « Continuer
+l'analyse » de l'étape Analyse) reprend **la même analyse** :
+
+- **Budget confirmé avant tout appel** : `acceptBudgetUsd` doit valoir le **nouveau plafond total**
+  (plafond actuel + supplément, par exemple 5 + 3 = 8 $), sinon `BUDGET_NOT_CONFIRMED` et aucun
+  appel. Le total ne dépasse jamais `ANALYSIS_MAX_TOTAL_COST_USD` (15 $ par défaut). Sans
+  supplément et sans marge restante : `BUDGET_EXHAUSTED`.
+- **Rien n'est remis à zéro** : le coût déjà compté reste tel quel. Chaque supplément est inscrit
+  dans `analysis_budget_grants` (montant, plafond avant/après, coût déjà compté), table **immuable**.
+  Des déclencheurs refusent toute baisse de `budget_usd`, `spent_usd` ou `overrun_usd` (migration 17).
+- **Rien n'est repayé** : le repérage n'est pas rejoué si les fenêtres existent déjà (une tranche
+  en échec n'est pas retentée pour rien, et le résumé du live reste celui des requêtes Opus
+  écrites). Les fenêtres déjà approfondies (`analyzed`, `refused`, `truncated`) ne sont jamais
+  renvoyées. Seules repartent, par ordre de priorité, les fenêtres `pending`, `prepared`,
+  `skipped` (plafond) et `failed` (échec technique). Une requête identique déjà aboutie est relue
+  à 0 $.
+- **Rien n'est perdu ni dupliqué** : propositions et décisions conservées. Une proposition déjà
+  présentée à la revue (rattachée à un moment) n'est **jamais fusionnée** dans une nouvelle, même
+  mieux notée : elle ne peut que servir de cible.
+- **Une seule reprise à la fois** : plafond relevé et analyse rouverte dans une même transaction,
+  conditionnée au plafond lu (`CONFLICT` pour la seconde demande simultanée).
+- **Refus explicites** : analyse en cours ou en pause de relecture, dépassement réel constaté
+  (`overrun_usd` > 0), plus aucun candidat restant (« aucune reprise inutile »), ou réglages,
+  profils ou transcriptions modifiés depuis l'analyse. Relever `ANALYSIS_MAX_COST_USD` dans `.env`
+  ne compte **pas** comme une modification : l'empreinte d'une analyse existante est recalculée
+  avec son plafond initial.
+- Après un redémarrage, rien ne repart seul : l'analyse est « interrompue » (partielle) et attend
+  « Continuer l'analyse ».
+
+#### États affichés (étape « Analyse » du parcours)
+
+`GET /api/analyses/:runId/progress` (et `progress` dans la liste des analyses) calcule l'état sur
+les données persistées :
+
+| État                       | Quand                                                                                        |
+| -------------------------- | -------------------------------------------------------------------------------------------- |
+| À faire                    | Aucune analyse avec Claude, ou requêtes Opus en attente de relecture                         |
+| En cours                   | Traitement en file ou en cours                                                               |
+| **Partiellement analysée** | Plafond atteint, interruption, dépassement ou fenêtres en échec, avec des candidats restants |
+| Terminée                   | Plus aucun candidat à analyser                                                               |
+| Arrêtée                    | Annulée par le créateur (résultats conservés)                                                |
+| Erreur                     | Échec technique de l'analyse                                                                 |
+
+Un arrêt au plafond n'est **pas** une erreur. Le panneau « Avancement » affiche les chiffres
+réels : candidats (signaux locaux, repérage, les deux), présélectionnés pour Opus (tous les
+candidats, par ordre de priorité : **aucune note n'est attribuée avant l'analyse par Opus**),
+tranches lues et moments signalés par Haiku, fenêtres approfondies par Opus (analysées, refusées,
+tronquées, en échec), restantes (avec une estimation au coût moyen constaté), propositions, budget
+autorisé (initial + suppléments), consommé, réservé, et raison de l'arrêt.
 
 #### `--force` et `--force-recall` selon l'état de l'analyse identique la plus récente
 
