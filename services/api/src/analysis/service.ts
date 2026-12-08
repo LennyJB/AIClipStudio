@@ -1137,12 +1137,11 @@ export class AnalysisService {
     if (run.mode !== 'claude')
       throw new AppError('VALIDATION_FAILED', 'Analyse locale : aucun avancement Claude');
     const p = this.progressOf(run);
-    let inputsChanged = false;
-    try {
-      inputsChanged = this.claudeInputKey(await this.runInputs(run)) !== run.inputKey;
-    } catch {
-      inputsChanged = true;
-    }
+    // Entrées illisibles (transcription retirée, profil invalide…) : comptées comme modifiées.
+    const inputsChanged = await this.runInputs(run).then(
+      (inp) => this.claudeInputKey(inp) !== run.inputKey,
+      () => true,
+    );
     return { run, progress: { ...p, inputsChanged, continuable: p.continuable && !inputsChanged } };
   }
 
