@@ -14,6 +14,12 @@ export interface ConsolidationItem {
   endMs: number;
   punchlineMs: number;
   punchlineQuote: string;
+  /**
+   * Déjà présentée à la revue (rattachée à un moment) : elle reste telle quelle, n'est jamais
+   * fusionnée dans une autre et ne peut que servir de cible. Une reprise d'analyse ne modifie
+   * donc jamais ce que le créateur a vu ou jugé.
+   */
+  anchored?: boolean;
 }
 
 const DUPLICATE_SIMILARITY = 0.6;
@@ -29,6 +35,7 @@ function overlapRatio(a: ConsolidationItem, b: ConsolidationItem): number {
 export function consolidate(items: readonly ConsolidationItem[]): Map<string, string> {
   const ordered = [...items].sort(
     (a, b) =>
+      Number(b.anchored ?? false) - Number(a.anchored ?? false) ||
       (a.tier === b.tier ? 0 : a.tier === 'clip' ? -1 : 1) ||
       b.relevance - a.relevance ||
       b.reliability - a.reliability ||
@@ -37,6 +44,10 @@ export function consolidate(items: readonly ConsolidationItem[]): Map<string, st
   const kept: ConsolidationItem[] = [];
   const mergedInto = new Map<string, string>();
   for (const p of ordered) {
+    if (p.anchored) {
+      kept.push(p);
+      continue;
+    }
     const target = kept.find(
       (k) =>
         overlapRatio(k, p) >= 0.5 ||

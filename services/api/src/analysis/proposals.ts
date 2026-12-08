@@ -250,13 +250,32 @@ export class ProposalRepository {
   }
 
   /** Applique la consolidation (une proposition fusionnée pointe vers celle qui la remplace). */
+  /** Propositions de l'analyse déjà rattachées à un moment de revue (vues par le créateur). */
+  anchoredIds(runId: string): Set<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT p.id FROM clip_proposals p JOIN moment_members mm ON mm.proposal_id = p.id
+         WHERE p.run_id = ?`,
+      )
+      .all(runId) as { id: string }[];
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /**
+   * Applique une consolidation. Les propositions rattachées à un moment de revue ne sont jamais
+   * touchées (ni fusionnées, ni défusionnées) : une reprise ne modifie pas ce qui a été vu.
+   */
   applyConsolidation(runId: string, mergedInto: ReadonlyMap<string, string>) {
     this.db.transaction(() => {
       this.db
-        .prepare('UPDATE clip_proposals SET merged_into_id = NULL WHERE run_id = ?')
+        .prepare(
+          `UPDATE clip_proposals SET merged_into_id = NULL
+           WHERE run_id = ? AND id NOT IN (SELECT proposal_id FROM moment_members)`,
+        )
         .run(runId);
       const upd = this.db.prepare(
-        'UPDATE clip_proposals SET merged_into_id = ? WHERE id = ? AND run_id = ?',
+        `UPDATE clip_proposals SET merged_into_id = ?
+         WHERE id = ? AND run_id = ? AND id NOT IN (SELECT proposal_id FROM moment_members)`,
       );
       for (const [id, target] of mergedInto) upd.run(target, id, runId);
     })();

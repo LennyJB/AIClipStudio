@@ -1202,6 +1202,34 @@ export const MIGRATIONS: readonly Migration[] = [
       BEGIN SELECT RAISE(ABORT, 'style_references : vidéo montée d’une référence immuable'); END;
     `,
   },
+  {
+    version: 17,
+    name: 'analysis_budget_grants',
+    sql: `
+      -- Budgets supplémentaires accordés explicitement pour poursuivre une analyse : historique
+      -- immuable. Le plafond d'une analyse n'est relevé que par un accord enregistré ici.
+      CREATE TABLE analysis_budget_grants (
+        id                  TEXT PRIMARY KEY,
+        run_id              TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE CASCADE,
+        amount_usd          REAL NOT NULL CHECK (amount_usd > 0),
+        budget_before_usd   REAL NOT NULL CHECK (budget_before_usd > 0),
+        budget_after_usd    REAL NOT NULL,
+        spent_at_grant_usd  REAL NOT NULL CHECK (spent_at_grant_usd >= 0),
+        created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        CHECK (abs(budget_after_usd - budget_before_usd - amount_usd) < 0.000001)
+      );
+      CREATE INDEX analysis_budget_grants_run_idx ON analysis_budget_grants(run_id, created_at);
+      CREATE TRIGGER analysis_budget_grants_frozen BEFORE UPDATE ON analysis_budget_grants
+      BEGIN SELECT RAISE(ABORT, 'analysis_budget_grants : accord de budget immuable'); END;
+      -- Jamais de remise à zéro : le plafond ne baisse pas, le coût compté et le dépassement non plus.
+      CREATE TRIGGER analysis_runs_budget_never_lowered BEFORE UPDATE OF budget_usd ON analysis_runs
+      WHEN NEW.budget_usd < OLD.budget_usd
+      BEGIN SELECT RAISE(ABORT, 'analysis_runs : le plafond d’une analyse ne peut pas baisser'); END;
+      CREATE TRIGGER analysis_runs_costs_never_reset BEFORE UPDATE OF spent_usd, overrun_usd ON analysis_runs
+      WHEN NEW.spent_usd < OLD.spent_usd OR NEW.overrun_usd < OLD.overrun_usd
+      BEGIN SELECT RAISE(ABORT, 'analysis_runs : les coûts d’une analyse ne sont jamais remis à zéro'); END;
+    `,
+  },
 ];
 
 export function openDatabase(
