@@ -404,10 +404,58 @@ export interface AnalysisEstimate {
   fit: { windowCount: number; typicalWindows: number; worstCaseWindows: number };
 }
 
+/** Accord de budget supplémentaire (historique immuable). */
+export interface BudgetGrant {
+  id: string;
+  amountUsd: number;
+  budgetBeforeUsd: number;
+  budgetAfterUsd: number;
+  /** Coût déjà compté au moment de l'accord (jamais remis à zéro). */
+  spentAtGrantUsd: number;
+  createdAt: string;
+}
+
+/** Avancement d'une analyse avec Claude, calculé par le serveur sur les données persistées. */
+export interface AnalysisProgress {
+  phase: 'todo' | 'running' | 'awaiting_review' | 'partial' | 'done' | 'stopped' | 'error';
+  stopReason:
+    'budget' | 'overrun' | 'interrupted' | 'cancelled' | 'failed_windows' | 'error' | null;
+  stopMessage: string | null;
+  /** `total` est null tant que les fenêtres n'ont pas été construites. */
+  candidates: { total: number | null; fromSignals: number; fromTriage: number; fromBoth: number };
+  triage: { chunksRead: number; chunksFailed: number; momentsFlagged: number; costUsd: number };
+  deep: {
+    analyzed: number;
+    refused: number;
+    truncated: number;
+    failed: number;
+    remaining: number;
+    costUsd: number;
+    avgCostUsd: number | null;
+  };
+  proposals: { total: number; clips: number; secondary: number };
+  budget: {
+    initialUsd: number;
+    authorizedUsd: number;
+    spentUsd: number;
+    reservedUsd: number;
+    overrunUsd: number;
+    totalCostUsd: number;
+    remainingUsd: number;
+    maxTotalUsd: number;
+    maxExtraUsd: number;
+    grants: BudgetGrant[];
+  };
+  continuable: boolean;
+  /** Réglages, profils ou transcriptions modifiés depuis la demande (route de détail). */
+  inputsChanged?: boolean;
+}
+
 export interface AnalysisRun {
   id: string;
   status: string;
   mode: string;
+  progress?: AnalysisProgress | null;
   windowCount: number;
   budgetUsd: number;
   spentUsd: number;
@@ -495,6 +543,7 @@ export interface ClaudeRun {
   error: { code: string; message: string } | null;
   createdAt: string;
   mode: string;
+  progress?: AnalysisProgress | null;
   /** Pause de relecture : `review` est renseigné à la pause, `reviewApprovedAt` à l'accord. */
   config?: {
     review?: { deepRequests: number; deepMaxUsd: number; remainingUsd: number };
@@ -574,6 +623,14 @@ export const claudeApi = {
     getJson<{ status: 'pending'; run: ClaudeRun; job: Job | null }>(
       `/api/analyses/${runId}/approve-review`,
       send('POST', { acceptBudgetUsd }),
+    ),
+  progress: (runId: string) =>
+    getJson<{ progress: AnalysisProgress }>(`/api/analyses/${runId}/progress`),
+  /** Reprise de la MÊME analyse : le nouveau plafond total doit être confirmé (acceptBudgetUsd). */
+  continue: (runId: string, extraBudgetUsd: number, acceptBudgetUsd: number) =>
+    getJson<{ status: 'pending'; run: ClaudeRun; job: Job | null }>(
+      `/api/analyses/${runId}/continue`,
+      send('POST', { extraBudgetUsd, acceptBudgetUsd }),
     ),
 };
 

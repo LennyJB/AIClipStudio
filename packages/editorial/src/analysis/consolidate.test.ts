@@ -72,4 +72,18 @@ describe('consolidate', () => {
     ]);
     expect(m.get('sec')).toBe('clip');
   });
+
+  it('reprise : une proposition déjà en revue (ancrée) n’est jamais fusionnée, même face à mieux noté', () => {
+    const decided = item({ id: 'a', relevance: 70, anchored: true });
+    const better = item({ id: 'b', startMs: 2_000, endMs: 32_000, relevance: 95 });
+    const m = consolidate([better, decided]);
+    expect(m.get('b')).toBe('a');
+    expect(m.has('a')).toBe(false);
+    // Deux propositions ancrées qui se chevauchent restent toutes deux visibles.
+    const other = item({ id: 'c', startMs: 1_000, endMs: 31_000, anchored: true });
+    const m2 = consolidate([decided, other, better]);
+    expect(m2.has('a')).toBe(false);
+    expect(m2.has('c')).toBe(false);
+    expect(m2.get('b')).toBe('a');
+  });
 });

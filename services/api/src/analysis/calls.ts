@@ -322,6 +322,49 @@ export class LlmCallRepository {
     return stale.length;
   }
 
+  /** Appels restés « réservés » (envoi commencé, résultat jamais enregistré). */
+  listReserved(): LlmCallDto[] {
+    return (
+      this.db
+        .prepare(`SELECT * FROM llm_calls WHERE status = 'reserved' ORDER BY created_at, rowid`)
+        .all() as Row[]
+    ).map(toDto);
+  }
+
+  /**
+   * Niveaux réellement atteints par une analyse, d'après les appels enregistrés :
+   *  - repérage : tranches avec une réponse exploitable (obtenue ou relue), tranches en échec ;
+   *  - analyse approfondie : coût réel moyen d'une fenêtre (appels payés seulement).
+   */
+  progressStats(runId: string) {
+    const triage = this.db
+      .prepare(
+        `SELECT
+           COUNT(DISTINCT CASE WHEN status IN ('succeeded','reused') THEN chunk_index END) AS read,
+           COUNT(DISTINCT chunk_index) AS attempted
+         FROM llm_calls WHERE run_id = ? AND stage = 'triage'`,
+      )
+      .get(runId) as { read: number; attempted: number };
+    const deep = this.db
+      .prepare(
+        `SELECT COUNT(DISTINCT window_id) AS windows, COALESCE(SUM(cost_usd), 0) AS cost
+         FROM llm_calls WHERE run_id = ? AND stage = 'deep' AND status <> 'reused' AND cost_usd > 0`,
+      )
+      .get(runId) as { windows: number; cost: number };
+    const byStage = this.db
+      .prepare(
+        `SELECT stage, COALESCE(SUM(cost_usd), 0) AS cost FROM llm_calls WHERE run_id = ? GROUP BY stage`,
+      )
+      .all(runId) as { stage: string; cost: number }[];
+    return {
+      triageChunksRead: triage.read,
+      triageChunksFailed: Math.max(0, triage.attempted - triage.read),
+      deepAvgCostUsd: deep.windows ? r6(deep.cost / deep.windows) : null,
+      triageCostUsd: r6(byStage.find((x) => x.stage === 'triage')?.cost ?? 0),
+      deepCostUsd: r6(byStage.find((x) => x.stage === 'deep')?.cost ?? 0),
+    };
+  }
+
   overrun(runId: string): number {
     const r = this.db.prepare('SELECT overrun_usd FROM analysis_runs WHERE id = ?').get(runId) as
       { overrun_usd: number } | undefined;

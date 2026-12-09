@@ -8,16 +8,19 @@
  *  - traçabilité : requête et réponse écrites sur disque, appel en base.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   costUsd,
+  DeepResultSchema,
   estimateTextTokens,
   ModelCallError,
+  parseModelJson,
   requestHash,
   reservationUsd,
   toReviewBody,
+  TriageResultSchema,
   type CallOptions,
   type EditorialModel,
   type ModelOutcome,
@@ -363,6 +366,73 @@ export class CallExecutor {
       ? { status: 'ok', value: parsed.value }
       : { status: 'invalid', error: parsed.error };
   }
+}
+
+/**
+ * Au démarrage : appels restés « réservés » (l'application s'est arrêtée pendant l'appel).
+ *  - Réponse DÉJÀ reçue et écrite sur disque (arrêt entre l'écriture de la réponse et son
+ *    enregistrement) : l'appel est finalisé avec son coût réel et son vrai résultat. Il redevient
+ *    réutilisable : une reprise relit la réponse au lieu de la repayer.
+ *  - Aucune réponse : personne ne sait s'il a été facturé ; sa réservation entière est comptée
+ *    (coût inconnu). Il n'est jamais considéré comme terminé : une reprise le renverra.
+ */
+export function recoverInterruptedCalls(ctx: AppContext): { recovered: number; unknown: number } {
+  const calls = new LlmCallRepository(ctx.db);
+  let recovered = 0;
+  let unknown = 0;
+  for (const c of calls.listReserved()) {
+    const responseRelPath = c.requestRelPath?.endsWith('.request.json')
+      ? c.requestRelPath.replace(/\.request\.json$/u, '.response.json')
+      : null;
+    const abs = responseRelPath ? toAbs(ctx.config.paths.storage, responseRelPath) : null;
+    if (responseRelPath && abs && existsSync(abs)) {
+      try {
+        const stored = JSON.parse(readFileSync(abs, 'utf8')) as StoredResponse;
+        const o = stored.outcome;
+        if (stored.callId !== c.id || !o?.usage) throw new Error('réponse d’un autre appel');
+        const schema = c.stage === 'triage' ? TriageResultSchema : DeepResultSchema;
+        let status: 'succeeded' | 'refused' | 'truncated' | 'invalid_output';
+        let error: string | null = null;
+        if (o.kind === 'refused') status = 'refused';
+        else if (o.kind === 'truncated') status = 'truncated';
+        else if (o.unexpectedBlocks.length) {
+          status = 'invalid_output';
+          error = `Blocs inattendus : ${o.unexpectedBlocks.join(', ')}`;
+        } else {
+          const parsed = parseModelJson(schema, o.text);
+          status = parsed.ok ? 'succeeded' : 'invalid_output';
+          error = parsed.ok ? null : parsed.error;
+        }
+        calls.finalize(c.id, {
+          status,
+          costUsd: costUsd(c.model, o.usage),
+          usage: o.usage,
+          stopReason: o.stopReason,
+          providerRequestId: o.providerRequestId,
+          responseRelPath,
+          refusalCategory: o.kind === 'refused' ? o.category : null,
+          refusalExplanation: o.kind === 'refused' ? o.explanation : null,
+          errorCode: error ? 'INVALID_OUTPUT' : null,
+          errorMessage: error,
+        });
+        recovered += 1;
+        continue;
+      } catch (err) {
+        ctx.log.warn(
+          { callId: c.id, err: (err as Error).message },
+          'Réponse enregistrée illisible : appel compté au pire cas',
+        );
+      }
+    }
+    calls.finalize(c.id, {
+      status: 'unknown_cost',
+      costUsd: 0,
+      errorCode: 'INTERRUPTED',
+      errorMessage: 'Interrompu pendant l’appel : facturation inconnue, réservation comptée',
+    });
+    unknown += 1;
+  }
+  return { recovered, unknown };
 }
 
 export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {

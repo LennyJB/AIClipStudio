@@ -183,6 +183,13 @@ a.nav-item:hover {
   background: transparent;
   border: 1.5px solid var(--muted);
 }
+.nav-status.state-partial {
+  background: var(--warn);
+}
+.nav-status.state-stopped {
+  background: transparent;
+  border: 1.5px solid var(--warn);
+}
 .nav-status.state-blocked {
   background: transparent;
   border: 1.5px dashed var(--faint);
@@ -652,6 +659,12 @@ a.topbar-chip:hover {
   background: var(--danger-soft);
   border-color: var(--danger);
   color: var(--error);
+}
+.step-marker.state-partial,
+.step-marker.state-stopped {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: var(--warn);
 }
 .step-marker.state-blocked {
   border-style: dashed;

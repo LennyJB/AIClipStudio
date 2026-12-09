@@ -105,6 +105,8 @@ export interface AnalysisRunDto {
   reservedUsd: number;
   outputRelDir: string | null;
   windowCount: number;
+  /** Fenêtres construites (même zéro) : null tant que le repérage n'est pas terminé. */
+  windowsBuiltAt: string | null;
   preparedFromRunId: string | null;
   streamSummary: string | null;
   forceRecall: boolean;
@@ -139,6 +141,7 @@ interface RunRow {
   reserved_usd: number;
   output_rel_dir: string | null;
   window_count: number;
+  windows_built_at: string | null;
   prepared_from_run_id: string | null;
   stream_summary: string | null;
   force_recall: number;
@@ -171,6 +174,7 @@ const toRun = (r: RunRow): AnalysisRunDto => ({
   reservedUsd: r.reserved_usd,
   outputRelDir: r.output_rel_dir,
   windowCount: r.window_count,
+  windowsBuiltAt: r.windows_built_at,
   preparedFromRunId: r.prepared_from_run_id,
   streamSummary: r.stream_summary,
   forceRecall: r.force_recall === 1,
@@ -261,6 +265,36 @@ const toWindow = (r: WindowRow): AnalysisWindowDto => ({
 });
 
 export type NewWindow = Omit<AnalysisWindowDto, 'runId' | 'costUsd'>;
+
+/* ------------------------- Budgets supplémentaires ------------------------- */
+
+/** Budget supplémentaire accordé explicitement pour poursuivre une analyse (immuable). */
+export interface BudgetGrantDto {
+  id: string;
+  runId: string;
+  amountUsd: number;
+  budgetBeforeUsd: number;
+  budgetAfterUsd: number;
+  /** Coût déjà compté au moment de l'accord (jamais remis à zéro). */
+  spentAtGrantUsd: number;
+  createdAt: string;
+}
+
+/** Statuts d'une analyse avec Claude qu'une reprise explicite peut rouvrir. */
+export const REOPENABLE_STATUSES = [
+  'budget_exhausted',
+  'interrupted',
+  'failed',
+  'cancelled',
+  'completed',
+] as const;
+
+/** Nombre de fenêtres d'une analyse, par statut et par origine. */
+export interface WindowCounts {
+  total: number;
+  byStatus: Record<string, number>;
+  byOrigin: { signals: number; triage: number; both: number };
+}
 
 export class AnalysisRepository {
   constructor(private readonly db: Db) {}
@@ -431,7 +465,10 @@ export class AnalysisRepository {
         });
       }
       this.db
-        .prepare(`UPDATE analysis_runs SET window_count = ?, updated_at = ${NOW} WHERE id = ?`)
+        .prepare(
+          `UPDATE analysis_runs SET window_count = ?, windows_built_at = COALESCE(windows_built_at, ${NOW}),
+             updated_at = ${NOW} WHERE id = ?`,
+        )
         .run(windows.length, runId);
     })();
   }
@@ -501,7 +538,8 @@ export class AnalysisRepository {
       this.db
         .prepare(
           `UPDATE analysis_runs SET status = 'completed', stage = 'prepared', estimate_json = ?,
-             output_rel_dir = ?, window_count = ?, completed_at = ${NOW}, updated_at = ${NOW} WHERE id = ?`,
+             output_rel_dir = ?, window_count = ?, windows_built_at = COALESCE(windows_built_at, ${NOW}),
+             completed_at = ${NOW}, updated_at = ${NOW} WHERE id = ?`,
         )
         .run(JSON.stringify(data.estimate), data.outputRelDir, data.windows.length, id);
     })();
@@ -582,6 +620,113 @@ export class AnalysisRepository {
         .prepare('SELECT * FROM analysis_windows WHERE run_id = ? ORDER BY rank')
         .all(runId) as WindowRow[]
     ).map(toWindow);
+  }
+
+  /* Budgets supplémentaires et reprise */
+
+  listGrants(runId: string): BudgetGrantDto[] {
+    return (
+      this.db
+        .prepare('SELECT * FROM analysis_budget_grants WHERE run_id = ? ORDER BY created_at, rowid')
+        .all(runId) as {
+        id: string;
+        run_id: string;
+        amount_usd: number;
+        budget_before_usd: number;
+        budget_after_usd: number;
+        spent_at_grant_usd: number;
+        created_at: string;
+      }[]
+    ).map((r) => ({
+      id: r.id,
+      runId: r.run_id,
+      amountUsd: r.amount_usd,
+      budgetBeforeUsd: r.budget_before_usd,
+      budgetAfterUsd: r.budget_after_usd,
+      spentAtGrantUsd: r.spent_at_grant_usd,
+      createdAt: r.created_at,
+    }));
+  }
+
+  /**
+   * Reprise explicite, en UNE transaction : relève le plafond du budget supplémentaire accordé
+   * (historisé) puis rouvre l'analyse (`pending`). Le coût déjà compté n'est jamais touché.
+   * Échoue (false) si l'analyse a changé entre-temps : plafond différent de celui confirmé,
+   * analyse déjà rouverte par une autre demande, ou dépassement réel constaté.
+   */
+  reopenForContinue(
+    runId: string,
+    grant: { id: string; amountUsd: number } | null,
+    expectedBudgetUsd: number,
+  ): boolean {
+    const statuses = REOPENABLE_STATUSES.map((x) => `'${x}'`).join(',');
+    return this.db.transaction(() => {
+      const run = this.getRun(runId);
+      if (
+        !run ||
+        run.mode !== 'claude' ||
+        !(REOPENABLE_STATUSES as readonly string[]).includes(run.status) ||
+        run.error?.code === SUPERSEDED ||
+        run.overrunUsd > 0 ||
+        Math.abs(run.budgetUsd - expectedBudgetUsd) > 1e-9
+      ) {
+        return false;
+      }
+      if (grant) {
+        const raised = this.db
+          .prepare(
+            `UPDATE analysis_runs SET budget_usd = budget_usd + @amount, updated_at = ${NOW}
+             WHERE id = @id AND abs(budget_usd - @expected) < 0.000000001
+               AND status IN (${statuses}) AND overrun_usd = 0`,
+          )
+          .run({ id: runId, amount: grant.amountUsd, expected: expectedBudgetUsd }).changes;
+        if (raised !== 1) return false;
+        this.db
+          .prepare(
+            `INSERT INTO analysis_budget_grants (id, run_id, amount_usd, budget_before_usd,
+               budget_after_usd, spent_at_grant_usd)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            grant.id,
+            runId,
+            grant.amountUsd,
+            run.budgetUsd,
+            run.budgetUsd + grant.amountUsd,
+            run.spentUsd,
+          );
+      }
+      return (
+        this.db
+          .prepare(
+            `UPDATE analysis_runs SET status = 'pending', error_code = NULL, error_message = NULL,
+               completed_at = NULL, updated_at = ${NOW}
+             WHERE id = ? AND status IN (${statuses})`,
+          )
+          .run(runId).changes === 1
+      );
+    })();
+  }
+
+  windowCounts(runId: string): WindowCounts {
+    const rows = this.db
+      .prepare(
+        'SELECT status, origin, COUNT(*) AS n FROM analysis_windows WHERE run_id = ? GROUP BY status, origin',
+      )
+      .all(runId) as { status: string; origin: string; n: number }[];
+    const out: WindowCounts = {
+      total: 0,
+      byStatus: {},
+      byOrigin: { signals: 0, triage: 0, both: 0 },
+    };
+    for (const r of rows) {
+      out.total += r.n;
+      out.byStatus[r.status] = (out.byStatus[r.status] ?? 0) + r.n;
+      if (r.origin === 'signals' || r.origin === 'triage' || r.origin === 'both') {
+        out.byOrigin[r.origin] += r.n;
+      }
+    }
+    return out;
   }
 
   getWindow(runId: string, rank: number): AnalysisWindowDto | null {

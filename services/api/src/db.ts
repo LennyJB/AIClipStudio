@@ -1202,6 +1202,54 @@ export const MIGRATIONS: readonly Migration[] = [
       BEGIN SELECT RAISE(ABORT, 'style_references : vidéo montée d’une référence immuable'); END;
     `,
   },
+  {
+    version: 17,
+    name: 'analysis_budget_grants',
+    sql: `
+      -- Budgets supplémentaires accordés explicitement pour poursuivre une analyse : historique
+      -- immuable. Le plafond d'une analyse n'est relevé que par un accord enregistré ici.
+      CREATE TABLE analysis_budget_grants (
+        id                  TEXT PRIMARY KEY,
+        run_id              TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE CASCADE,
+        amount_usd          REAL NOT NULL CHECK (amount_usd > 0),
+        budget_before_usd   REAL NOT NULL CHECK (budget_before_usd > 0),
+        budget_after_usd    REAL NOT NULL,
+        spent_at_grant_usd  REAL NOT NULL CHECK (spent_at_grant_usd >= 0),
+        created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        CHECK (abs(budget_after_usd - budget_before_usd - amount_usd) < 0.000001)
+      );
+      CREATE INDEX analysis_budget_grants_run_idx ON analysis_budget_grants(run_id, created_at);
+      CREATE TRIGGER analysis_budget_grants_frozen BEFORE UPDATE ON analysis_budget_grants
+      BEGIN SELECT RAISE(ABORT, 'analysis_budget_grants : accord de budget immuable'); END;
+      -- Jamais de remise à zéro : le plafond ne baisse pas, le coût compté et le dépassement non plus.
+      CREATE TRIGGER analysis_runs_budget_never_lowered BEFORE UPDATE OF budget_usd ON analysis_runs
+      WHEN NEW.budget_usd < OLD.budget_usd
+      BEGIN SELECT RAISE(ABORT, 'analysis_runs : le plafond d’une analyse ne peut pas baisser'); END;
+      CREATE TRIGGER analysis_runs_costs_never_reset BEFORE UPDATE OF spent_usd, overrun_usd ON analysis_runs
+      WHEN NEW.spent_usd < OLD.spent_usd OR NEW.overrun_usd < OLD.overrun_usd
+      BEGIN SELECT RAISE(ABORT, 'analysis_runs : les coûts d’une analyse ne sont jamais remis à zéro'); END;
+    `,
+  },
+  {
+    version: 18,
+    name: 'analysis_windows_built',
+    sql: `
+      -- Fenêtres construites : posé dans la MÊME transaction que l'insertion des fenêtres, même
+      -- quand il n'y en a aucune. Distingue « pas encore construites » de « construites, zéro
+      -- candidat » (window_count vaut 0 dans les deux cas). Jamais effacé une fois posé.
+      ALTER TABLE analysis_runs ADD COLUMN windows_built_at TEXT;
+      -- Analyses existantes : construites si des fenêtres existent, si l'analyse s'est terminée
+      -- normalement (impossible sans construction), ou si elle a atteint l'analyse approfondie.
+      UPDATE analysis_runs SET windows_built_at = COALESCE(completed_at, updated_at)
+      WHERE EXISTS (SELECT 1 FROM analysis_windows w WHERE w.run_id = analysis_runs.id)
+         OR status = 'completed'
+         OR stage IN ('deep', 'consolidate', 'awaiting_review');
+      CREATE TRIGGER analysis_runs_windows_built_kept BEFORE UPDATE OF windows_built_at ON analysis_runs
+      WHEN OLD.windows_built_at IS NOT NULL
+        AND (NEW.windows_built_at IS NULL OR NEW.windows_built_at <> OLD.windows_built_at)
+      BEGIN SELECT RAISE(ABORT, 'analysis_runs : la construction des fenêtres ne s’efface pas'); END;
+    `,
+  },
 ];
 
 export function openDatabase(

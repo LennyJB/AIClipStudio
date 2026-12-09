@@ -81,6 +81,8 @@ import { toAbs } from '../storage/paths';
 import { TranscriptionRepository, type TranscriptionDto } from '../transcriptions/repository';
 import { LlmCallRepository } from './calls';
 import { ClaudeRunner } from './claude-run';
+import { recoverInterruptedCalls } from './executor';
+import { analysisPhase, STOP_REASON_LABELS, type PhaseResult } from './progress';
 import { ProposalRepository } from './proposals';
 import {
   AnalysisRepository,
@@ -88,6 +90,7 @@ import {
   type AnalysisRunDto,
   type AnalysisSettingsDto,
   type AnalysisWindowDto,
+  type BudgetGrantDto,
   type NewWindow,
 } from './repository';
 import {
@@ -235,6 +238,38 @@ export function resolveContent(
 
 const RunJobParams = z.object({ runId: z.uuid() }).strict();
 
+/** Avancement réel d'une analyse avec Claude (voir `progress.ts`). */
+export interface AnalysisProgress {
+  phase: PhaseResult['phase'];
+  stopReason: PhaseResult['stopReason'];
+  stopMessage: string | null;
+  candidates: { total: number | null; fromSignals: number; fromTriage: number; fromBoth: number };
+  triage: { chunksRead: number; chunksFailed: number; momentsFlagged: number; costUsd: number };
+  deep: {
+    analyzed: number;
+    refused: number;
+    truncated: number;
+    failed: number;
+    remaining: number;
+    costUsd: number;
+    avgCostUsd: number | null;
+  };
+  proposals: { total: number; clips: number; secondary: number };
+  budget: {
+    initialUsd: number;
+    authorizedUsd: number;
+    spentUsd: number;
+    reservedUsd: number;
+    overrunUsd: number;
+    totalCostUsd: number;
+    remainingUsd: number;
+    maxTotalUsd: number;
+    maxExtraUsd: number;
+    grants: BudgetGrantDto[];
+  };
+  continuable: boolean;
+}
+
 const pad = (n: number, w: number) => String(n).padStart(w, '0');
 
 export class AnalysisService {
@@ -262,10 +297,15 @@ export class AnalysisService {
 
   /** Au démarrage : analyses « en cours » interrompues ; appels « réservés » comptés au pire cas. */
   recover(): number {
-    const calls = new LlmCallRepository(this.ctx.db).recoverStale();
-    if (calls)
+    const { recovered, unknown } = recoverInterruptedCalls(this.ctx);
+    if (recovered)
       this.ctx.log.warn(
-        { calls },
+        { calls: recovered },
+        'Appels interrompus après la réponse : résultat et coût réel récupérés (réutilisables)',
+      );
+    if (unknown)
+      this.ctx.log.warn(
+        { calls: unknown },
         'Appels interrompus : facturation inconnue, réservation comptée',
       );
     return this.repo.markStaleAsInterrupted();
@@ -563,7 +603,12 @@ export class AnalysisService {
     return [...latest.values()].sort((a, b) => a.audioIndex - b.audioIndex);
   }
 
-  async inputs(recordingId: string): Promise<Inputs> {
+  /**
+   * Entrées d'une analyse. `budgetUsd` : plafond retenu dans l'empreinte ; par défaut le plafond
+   * configuré. Pour une analyse EXISTANTE, c'est son plafond initial (`runInputs`) : relever
+   * ANALYSIS_MAX_COST_USD dans .env ne rend pas ses entrées « modifiées ».
+   */
+  async inputs(recordingId: string, opts: { budgetUsd?: number } = {}): Promise<Inputs> {
     const rec = this.recording(recordingId);
     const settings = this.repo.getSettings(recordingId);
     const { framing, status: framingStatus } = await this.framingState(settings);
@@ -583,7 +628,7 @@ export class AnalysisService {
     const config = {
       models: { triage: this.ctx.config.claude.triageModel, deep: this.ctx.config.claude.model },
       effort: this.cfg.effort,
-      budgetUsd: this.cfg.maxCostUsd,
+      budgetUsd: opts.budgetUsd ?? this.cfg.maxCostUsd,
       maxOutputTokens: this.cfg.maxOutputTokens,
       triageMaxOutputTokens: this.cfg.triageMaxOutputTokens,
       triageScope: this.cfg.triageScope,
@@ -700,6 +745,16 @@ export class AnalysisService {
   /* ------------------------------ Demande ------------------------------ */
 
   /** Clé d'une analyse avec Claude : entrées de la préparation + prompts + seuils. */
+  /** Plafond initial d'une analyse (avant tout budget supplémentaire). */
+  initialBudgetOf(run: AnalysisRunDto): number {
+    return this.repo.listGrants(run.id)[0]?.budgetBeforeUsd ?? run.budgetUsd;
+  }
+
+  /** Entrées d'une analyse existante, comparables à son empreinte d'origine. */
+  runInputs(run: AnalysisRunDto): Promise<Inputs> {
+    return this.inputs(run.recordingId, { budgetUsd: this.initialBudgetOf(run) });
+  }
+
   claudeInputKey(inp: Inputs): string {
     return stableHash({
       base: inp.inputKey,
@@ -909,7 +964,7 @@ export class AnalysisService {
       config: inp.config,
       privacy: inp.privacy,
       profiles: inp.profiles,
-      budgetUsd: this.cfg.maxCostUsd,
+      budgetUsd: inp.config['budgetUsd'] as number, // plafond de l’empreinte (initial lors d’une reprise)
     });
     this.repo.markRunning(run.id);
     await this.prepareRun(run, hctx);
@@ -997,9 +1052,172 @@ export class AnalysisService {
     });
   }
 
-  listRuns(recordingId: string): AnalysisRunDto[] {
+  listRuns(recordingId: string): (AnalysisRunDto & { progress: AnalysisProgress | null })[] {
     this.recording(recordingId);
-    return this.repo.listRuns(recordingId);
+    return this.repo
+      .listRuns(recordingId)
+      .map((run) => ({ ...run, progress: run.mode === 'claude' ? this.progressOf(run) : null }));
+  }
+
+  /**
+   * Avancement RÉEL d'une analyse avec Claude, lu dans les données persistées : candidats,
+   * niveaux atteints (repérage Haiku, analyse approfondie Opus), propositions, budget, raison
+   * de l'arrêt et possibilité de poursuivre.
+   */
+  progressOf(run: AnalysisRunDto): AnalysisProgress {
+    const windows = this.repo.windowCounts(run.id);
+    const jobActive = Boolean(
+      new JobRepository(this.ctx.db).findActiveByTarget(`run_analysis:${run.id}`),
+    );
+    const base = analysisPhase({ run, windows });
+    const phase: PhaseResult =
+      jobActive && !['running', 'awaiting_review'].includes(base.phase)
+        ? { ...base, phase: 'running', stopReason: null, continuable: false }
+        : base;
+    const stats = new LlmCallRepository(this.ctx.db).progressStats(run.id);
+    const proposals = new ProposalRepository(this.ctx.db).listProposals(run.id);
+    const triageMoments = new ProposalRepository(this.ctx.db)
+      .listTriageMoments(run.id)
+      .filter((m) => m.valid).length;
+    const grants = this.repo.listGrants(run.id);
+    const by = (k: string) => windows.byStatus[k] ?? 0;
+    const r4 = (n: number) => Math.round(n * 1e4) / 1e4;
+    const remainingBudgetUsd = r4(Math.max(0, run.budgetUsd - run.spentUsd - run.reservedUsd));
+    return {
+      phase: phase.phase,
+      stopReason: phase.stopReason,
+      stopMessage: phase.stopReason
+        ? `${STOP_REASON_LABELS[phase.stopReason]}${run.error?.message ? ` — ${run.error.message}` : ''}`
+        : null,
+      candidates: {
+        total: phase.windowsBuilt ? windows.total : null,
+        fromSignals: windows.byOrigin.signals,
+        fromTriage: windows.byOrigin.triage,
+        fromBoth: windows.byOrigin.both,
+      },
+      triage: {
+        chunksRead: stats.triageChunksRead,
+        chunksFailed: stats.triageChunksFailed,
+        momentsFlagged: triageMoments,
+        costUsd: stats.triageCostUsd,
+      },
+      deep: {
+        analyzed: by('analyzed'),
+        refused: by('refused'),
+        truncated: by('truncated'),
+        failed: by('failed'),
+        remaining: phase.remaining,
+        costUsd: stats.deepCostUsd,
+        avgCostUsd: stats.deepAvgCostUsd,
+      },
+      proposals: {
+        total: proposals.length,
+        clips: proposals.filter((p) => p.tier === 'clip').length,
+        secondary: proposals.filter((p) => p.tier === 'secondary').length,
+      },
+      budget: {
+        initialUsd: r4(run.budgetUsd - grants.reduce((n, g) => n + g.amountUsd, 0)),
+        authorizedUsd: run.budgetUsd,
+        spentUsd: run.spentUsd,
+        reservedUsd: run.reservedUsd,
+        overrunUsd: run.overrunUsd,
+        totalCostUsd: run.totalCostUsd,
+        remainingUsd: remainingBudgetUsd,
+        maxTotalUsd: this.cfg.maxTotalCostUsd,
+        maxExtraUsd: r4(Math.max(0, this.cfg.maxTotalCostUsd - run.budgetUsd)),
+        grants,
+      },
+      continuable: phase.continuable && !jobActive,
+    };
+  }
+
+  /** Avancement d'une analyse, avec la vérification que ses entrées n'ont pas changé. */
+  async progress(runId: string) {
+    const { run } = this.getRun(runId);
+    if (run.mode !== 'claude')
+      throw new AppError('VALIDATION_FAILED', 'Analyse locale : aucun avancement Claude');
+    const p = this.progressOf(run);
+    // Entrées illisibles (transcription retirée, profil invalide…) : comptées comme modifiées.
+    const inputsChanged = await this.runInputs(run).then(
+      (inp) => this.claudeInputKey(inp) !== run.inputKey,
+      () => true,
+    );
+    return { run, progress: { ...p, inputsChanged, continuable: p.continuable && !inputsChanged } };
+  }
+
+  /**
+   * « Continuer l'analyse » : reprise EXPLICITE de la même analyse, avec un budget supplémentaire
+   * éventuel, confirmé avant tout appel (`acceptBudgetUsd` = nouveau plafond total).
+   *  - Rien de déjà obtenu n'est refait : fenêtres déjà approfondies jamais renvoyées, réponses
+   *    déjà payées relues à 0 $ (même requête), propositions et décisions conservées.
+   *  - Le plafond ne dépasse jamais ANALYSIS_MAX_TOTAL_COST_USD ; le coût déjà compté reste tel quel.
+   */
+  async continueRun(
+    runId: string,
+    body: { extraBudgetUsd: number; acceptBudgetUsd?: number | undefined },
+  ) {
+    const { run: before } = this.getRun(runId);
+    if (before.mode !== 'claude')
+      throw new AppError('VALIDATION_FAILED', 'Seule une analyse avec Claude se poursuit');
+    if (!this.modelProvider()) {
+      throw new AppError('CLAUDE_NOT_CONFIGURED', 'ANTHROPIC_API_KEY absente');
+    }
+    // Entrées modifiées : la reprise échouerait aussitôt (requêtes déjà écrites différentes).
+    if (this.claudeInputKey(await this.runInputs(before)) !== before.inputKey) {
+      throw new AppError(
+        'CONFLICT',
+        'Les réglages, profils ou transcriptions ont changé depuis cette analyse : elle ne peut pas être poursuivie telle quelle (ses résultats restent consultables)',
+      );
+    }
+    // Relu après l'attente : l'état vérifié est celui du moment de la décision.
+    const { run } = this.getRun(runId);
+    const p = this.progressOf(run);
+    if (!p.continuable) {
+      throw new AppError(
+        'CONFLICT',
+        p.phase === 'running' || p.phase === 'awaiting_review'
+          ? 'Cette analyse est déjà en cours ou en attente de relecture'
+          : p.stopReason === 'overrun'
+            ? 'Un dépassement réel a été constaté sur cette analyse : elle ne peut pas être poursuivie'
+            : 'Aucun candidat ne reste à analyser',
+      );
+    }
+    // Montants au millionième de dollar : le plafond confirmé est exactement celui appliqué.
+    const extra = Math.round(body.extraBudgetUsd * 1e6) / 1e6;
+    const newTotal = Math.round((run.budgetUsd + extra) * 1e6) / 1e6;
+    if (extra < 0) throw new AppError('VALIDATION_FAILED', 'Budget supplémentaire négatif');
+    if (newTotal > this.cfg.maxTotalCostUsd + 1e-9) {
+      throw new AppError(
+        'VALIDATION_FAILED',
+        `Plafond total limité à ${this.cfg.maxTotalCostUsd} $ par analyse (ANALYSIS_MAX_TOTAL_COST_USD) : ${p.budget.maxExtraUsd} $ supplémentaires au plus`,
+      );
+    }
+    if (body.acceptBudgetUsd === undefined || Math.abs(body.acceptBudgetUsd - newTotal) > 1e-6) {
+      throw new AppError(
+        'BUDGET_NOT_CONFIRMED',
+        `Confirmez le nouveau plafond total de ${newTotal} $ avant toute reprise payante (acceptBudgetUsd)`,
+      );
+    }
+    if (extra === 0 && p.budget.remainingUsd <= 1e-6) {
+      throw new AppError(
+        'BUDGET_EXHAUSTED',
+        'Le plafond est atteint : ajoutez un budget supplémentaire pour poursuivre',
+      );
+    }
+    const reopened = this.repo.reopenForContinue(
+      runId,
+      extra > 0 ? { id: randomUUID(), amountUsd: extra } : null,
+      run.budgetUsd,
+    );
+    if (!reopened) {
+      throw new AppError('CONFLICT', 'L’analyse a changé entre-temps : rechargez la page');
+    }
+    const fresh = this.repo.getRun(runId)!;
+    this.ctx.log.info(
+      { runId, extraUsd: extra, budgetUsd: fresh.budgetUsd, spentUsd: fresh.spentUsd },
+      'Analyse poursuivie (plafond confirmé)',
+    );
+    return { status: 'pending' as const, run: fresh, job: this.enqueueClaude(fresh).job };
   }
 
   getRun(runId: string): { run: AnalysisRunDto; windows: AnalysisWindowDto[] } {
@@ -1338,7 +1556,7 @@ export class AnalysisService {
 
   async prepareRun(run: AnalysisRunDto, { signal, reportProgress }: JobHandlerContext) {
     const started = Date.now();
-    const inp = await this.inputs(run.recordingId);
+    const inp = await this.inputs(run.recordingId, { budgetUsd: run.budgetUsd });
     if (inp.inputKey !== run.inputKey) {
       throw new AppError(
         'CONFLICT',

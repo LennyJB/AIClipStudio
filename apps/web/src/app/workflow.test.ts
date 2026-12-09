@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { ClipListItem, Job, Recording, ReviewList, TrackOverview } from '../api';
-import { computeWorkflow, type WorkflowInputs } from './workflow';
+import { STEP_STATE_LABELS, computeWorkflow, type WorkflowInputs } from './workflow';
 
 const recording: Recording = {
   id: 'r1',
@@ -144,9 +144,57 @@ describe('parcours d’un enregistrement', () => {
     expect(local.state).toBe('todo');
     expect(local.detail).toBe('Préparation locale prête');
     expect(state(base({ runs: [{ mode: 'claude', status: 'completed' }] })).analyse).toBe('done');
+    // Une analyse arrêtée par le plafond garde ses résultats : partielle, jamais « en erreur ».
     expect(state(base({ runs: [{ mode: 'claude', status: 'budget_exhausted' }] })).analyse).toBe(
-      'error',
+      'partial',
     );
+    expect(state(base({ runs: [{ mode: 'claude', status: 'failed' }] })).analyse).toBe('error');
+  });
+
+  it('analyse : état calculé par le serveur (partielle, terminée, arrêtée, relecture)', () => {
+    const progress = (phase: string, stopReason: string | null = null, remaining = 0) => ({
+      phase: phase as 'partial',
+      stopReason: stopReason as 'budget' | null,
+      deep: {
+        analyzed: 30,
+        refused: 0,
+        truncated: 0,
+        failed: 0,
+        remaining,
+        costUsd: 4.5,
+        avgCostUsd: 0.15,
+      },
+      proposals: { total: 12, clips: 7, secondary: 5 },
+    });
+    const step = (p: ReturnType<typeof progress>, status = 'budget_exhausted') =>
+      computeWorkflow(base({ runs: [{ mode: 'claude', status, progress: p }] })).find(
+        (x) => x.key === 'analyse',
+      )!;
+    const partial = step(progress('partial', 'budget', 199));
+    expect(partial.state).toBe('partial');
+    expect(STEP_STATE_LABELS[partial.state]).toBe('Partiellement analysée');
+    expect(partial.detail).toBe('Plafond atteint · 12 proposition(s) · 199 candidat(s) restant(s)');
+    expect(step(progress('done')).state).toBe('done');
+    expect(step(progress('stopped', 'cancelled'), 'cancelled').state).toBe('stopped');
+    expect(STEP_STATE_LABELS.stopped).toBe('Arrêtée');
+    expect(step(progress('error', 'error'), 'failed').state).toBe('error');
+    const review = step(progress('awaiting_review'), 'pending');
+    expect(review.state).toBe('todo');
+    expect(review.detail).toBe('Requêtes Opus à relire');
+    // C'est la DERNIÈRE analyse qui compte (une plus ancienne terminée ne masque rien).
+    const latest = computeWorkflow(
+      base({
+        runs: [
+          {
+            mode: 'claude',
+            status: 'budget_exhausted',
+            progress: progress('partial', 'budget', 5),
+          },
+          { mode: 'claude', status: 'completed', progress: progress('done') },
+        ],
+      }),
+    ).find((x) => x.key === 'analyse')!;
+    expect(latest.state).toBe('partial');
   });
 
   it('revue, montage et export suivent les décisions et les rendus réels', () => {

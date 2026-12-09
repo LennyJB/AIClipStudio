@@ -226,6 +226,12 @@ export const EnvSchema = z.object({
    * le dépasser (comptage d'entrée ou tarifs inexacts) : l'analyse s'arrête alors (BUDGET_OVERRUN).
    */
   ANALYSIS_MAX_COST_USD: z.coerce.number().positive().max(1000).default(5),
+  /**
+   * Plafond CUMULÉ d'une analyse après les budgets supplémentaires accordés pour la poursuivre
+   * (« Continuer l'analyse »). Chaque ajout est confirmé explicitement ; le total ne dépasse jamais
+   * cette valeur. Doit être au moins égal à ANALYSIS_MAX_COST_USD.
+   */
+  ANALYSIS_MAX_TOTAL_COST_USD: z.coerce.number().positive().max(1000).default(15),
   /** Jetons de sortie maximum par appel d'analyse approfondie (réflexion comprise). */
   ANALYSIS_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(1000).max(128_000).default(12_000),
   /** Jetons de sortie maximum par tranche de repérage (réflexion comprise). */
@@ -322,6 +328,8 @@ export interface AppConfig {
     maxAttempts: number;
     requestTimeoutMs: number;
     maxCostUsd: number;
+    /** Plafond cumulé d'une analyse, budgets supplémentaires compris. */
+    maxTotalCostUsd: number;
     maxOutputTokens: number;
     triageMaxOutputTokens: number;
     triageScope: TriageScope;
@@ -450,6 +458,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, rootDir: string = ROOT_DIR): 
       maxAttempts: e.ANALYSIS_MAX_ATTEMPTS,
       requestTimeoutMs: e.ANALYSIS_REQUEST_TIMEOUT_SEC * 1000,
       maxCostUsd: e.ANALYSIS_MAX_COST_USD,
+      maxTotalCostUsd: Math.max(e.ANALYSIS_MAX_TOTAL_COST_USD, e.ANALYSIS_MAX_COST_USD),
       maxOutputTokens: e.ANALYSIS_MAX_OUTPUT_TOKENS,
       triageMaxOutputTokens: e.ANALYSIS_TRIAGE_MAX_OUTPUT_TOKENS,
       triageScope: e.ANALYSIS_TRIAGE_SCOPE,

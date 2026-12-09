@@ -35,6 +35,7 @@ export function nextStep(steps: WorkflowStep[] | null): WorkflowStep | null {
   return (
     steps?.find((s) => s.state === 'running' || s.state === 'error') ??
     steps?.find((s) => s.state === 'todo') ??
+    steps?.find((s) => s.state === 'partial' || s.state === 'stopped') ??
     null
   );
 }

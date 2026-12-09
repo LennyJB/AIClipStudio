@@ -9,6 +9,42 @@ let overrun: number;
 /** Analyse en pause de relecture (requêtes Opus écrites, rien d'envoyé). */
 let paused: boolean;
 let approved: unknown[];
+/** Avancement calculé par le serveur (null = route indisponible, ancien affichage). */
+let progress: Record<string, unknown> | null;
+let continued: unknown[];
+
+const partialProgress = (over: Record<string, unknown> = {}) => ({
+  phase: 'partial',
+  stopReason: 'budget',
+  stopMessage: 'Plafond de budget atteint : résultats conservés, candidats restants',
+  candidates: { total: 230, fromSignals: 180, fromTriage: 30, fromBoth: 20 },
+  triage: { chunksRead: 12, chunksFailed: 0, momentsFlagged: 50, costUsd: 0.4 },
+  deep: {
+    analyzed: 30,
+    refused: 1,
+    truncated: 0,
+    failed: 0,
+    remaining: 199,
+    costUsd: 4.55,
+    avgCostUsd: 0.15,
+  },
+  proposals: { total: 12, clips: 7, secondary: 5 },
+  budget: {
+    initialUsd: 5,
+    authorizedUsd: 5,
+    spentUsd: 4.95,
+    reservedUsd: 0,
+    overrunUsd: 0,
+    totalCostUsd: 4.95,
+    remainingUsd: 0.05,
+    maxTotalUsd: 15,
+    maxExtraUsd: 10,
+    grants: [],
+  },
+  continuable: true,
+  inputsChanged: false,
+  ...over,
+});
 
 const proposal = (over: Record<string, unknown>) => ({
   id: 'p',
@@ -67,6 +103,22 @@ function mockApi() {
             status: 'pending',
             run: { id: 'run-1' },
             job: { id: 'job-2', status: 'succeeded', progress: 1, error: null },
+          },
+          202,
+        );
+      }
+      if (url === '/api/analyses/run-1/progress') {
+        return progress
+          ? json({ run: { id: 'run-1' }, progress })
+          : json({ error: { message: 'absent' } }, 404);
+      }
+      if (url === '/api/analyses/run-1/continue' && init?.method === 'POST') {
+        continued.push(JSON.parse(String(init.body)));
+        return json(
+          {
+            status: 'pending',
+            run: { id: 'run-1' },
+            job: { id: 'job-3', status: 'succeeded', progress: 1, error: null },
           },
           202,
         );
@@ -148,6 +200,8 @@ describe('ClaudeAnalysis', () => {
     overrun = 0;
     paused = false;
     approved = [];
+    progress = null;
+    continued = [];
     mockApi();
   });
   afterEach(() => {
@@ -212,5 +266,77 @@ describe('ClaudeAnalysis', () => {
     await waitFor(() =>
       expect(screen.queryByRole('region', { name: 'Relecture des requêtes Opus' })).toBeNull(),
     );
+  });
+
+  const startRun = async () => {
+    render(<ClaudeAnalysis recordingId="rec-1" pollMs={10} />);
+    fireEvent.click(await screen.findByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Lancer l’analyse avec Claude' }));
+  };
+
+  it('partiellement analysée : chiffres réels par niveau, raison de l’arrêt', async () => {
+    progress = partialProgress();
+    await startRun();
+    const stats = await screen.findByRole('region', { name: 'Avancement de l’analyse' });
+    const text = stats.textContent ?? '';
+    expect(text).toMatch(/230 \(180 par les signaux locaux, 30 par le repérage, 20 par les deux\)/);
+    expect(text).toMatch(/12 tranche\(s\) lue\(s\), 50 moment\(s\) signalé\(s\)/);
+    expect(text).toMatch(/30 analysé\(s\), 1 refusé\(s\)/);
+    expect(text).toMatch(/199 \(environ 29\.85 \$ au coût moyen constaté de 0\.150 \$/);
+    expect(text).toMatch(/12 \(7 clip\(s\), 5 moment\(s\) secondaire\(s\)\)/);
+    expect(text).toMatch(/Plafond de budget atteint/);
+    expect(screen.getByText(/^Analyse partiellement analysée/)).toBeTruthy();
+    // Aucune note n'est inventée pour un candidat non analysé.
+    expect(text).toMatch(/aucune note n’est donnée avant l’analyse par Opus/);
+  });
+
+  it('continuer : budget choisi, nouveau plafond total confirmé AVANT tout appel', async () => {
+    progress = partialProgress();
+    await startRun();
+    const panel = await screen.findByRole('region', { name: 'Continuer l’analyse' });
+    expect(panel.textContent).toMatch(/199 candidat\(s\) restant\(s\)/);
+    const input = screen.getByRole('spinbutton', { name: /Budget supplémentaire/ });
+    expect((input as HTMLInputElement).value).toBe('3');
+    fireEvent.change(input, { target: { value: '11' } });
+    expect(screen.getByText(/Montant invalide/)).toBeTruthy();
+    expect(
+      (screen.getByRole('button', { name: 'Continuer l’analyse…' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.change(input, { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continuer l’analyse…' }));
+    const group = screen.getByRole('group', { name: 'Confirmation du budget' });
+    expect(group.textContent).toMatch(/Nouveau plafond total : 8\.00 \$/);
+    const go = screen.getByRole('button', { name: 'Confirmer et continuer' });
+    expect((go as HTMLButtonElement).disabled).toBe(true);
+    expect(continued).toEqual([]); // rien n'est envoyé sans confirmation
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: /Je confirme le plafond total de 8\.00 \$/ }),
+    );
+    fireEvent.click(go);
+    await waitFor(() => expect(continued).toEqual([{ extraBudgetUsd: 3, acceptBudgetUsd: 8 }]));
+  });
+
+  it('rien ne reste à analyser : pas de reprise inutile proposée', async () => {
+    progress = partialProgress({
+      phase: 'done',
+      stopReason: null,
+      stopMessage: null,
+      continuable: false,
+      deep: { ...partialProgress().deep, remaining: 0 },
+    });
+    await startRun();
+    expect(await screen.findByText(/il ne reste rien de pertinent à analyser/)).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Continuer l’analyse' })).toBeNull();
+  });
+
+  it('dépassement réel ou entrées modifiées : reprise refusée avec la raison', async () => {
+    progress = partialProgress({ stopReason: 'overrun', continuable: false });
+    await startRun();
+    expect(await screen.findByText(/dépassement réel du plafond a été constaté/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Continuer l’analyse…' })).toBeNull();
+    cleanup();
+    progress = partialProgress({ continuable: false, inputsChanged: true });
+    await startRun();
+    expect(await screen.findByText(/ont changé depuis cette analyse/)).toBeTruthy();
   });
 });

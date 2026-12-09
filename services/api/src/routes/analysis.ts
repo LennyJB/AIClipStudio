@@ -136,6 +136,30 @@ export function registerAnalysisRoutes(app: FastifyInstance, services: Services)
     return reply.code(202).send(res);
   });
 
+  /** Avancement réel (candidats, Haiku, Opus, propositions, budget, raison d'arrêt). */
+  app.get('/api/analyses/:runId/progress', async (req) => {
+    const { runId } = parse(RunParams, req.params);
+    return analysis.progress(runId);
+  });
+
+  /**
+   * « Continuer l'analyse » : reprise de la même analyse, budget supplémentaire éventuel.
+   * `acceptBudgetUsd` = nouveau plafond total, confirmé explicitement avant tout appel.
+   */
+  app.post('/api/analyses/:runId/continue', async (req, reply) => {
+    const { runId } = parse(RunParams, req.params);
+    const body = parse(
+      z
+        .object({
+          extraBudgetUsd: z.number().min(0).max(1000).default(0),
+          acceptBudgetUsd: z.number().positive().optional(),
+        })
+        .strict(),
+      req.body ?? {},
+    );
+    return reply.code(202).send(await analysis.continueRun(runId, body));
+  });
+
   /** Requêtes exactes de l'analyse (requetes/), écrites avant tout envoi. */
   app.get('/api/analyses/:runId/requests', async (req) => {
     const { runId } = parse(RunParams, req.params);

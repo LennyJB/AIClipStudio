@@ -107,7 +107,9 @@ export class ClaudeRunner {
   async run(run: AnalysisRunDto, hctx: JobHandlerContext) {
     const { signal, reportProgress } = hctx;
     const s = this.service;
-    const inp = await s.inputs(run.recordingId);
+    // Empreinte calculée avec le plafond INITIAL de l'analyse (un budget supplémentaire ou un
+    // nouveau plafond par défaut ne change pas ce qui est envoyé).
+    const inp = await s.runInputs(run);
     if (s.claudeInputKey(inp) !== run.inputKey) {
       throw new AppError(
         'CONFLICT',
@@ -129,62 +131,77 @@ export class ClaudeRunner {
     reportProgress(0.05);
 
     try {
-      // 1. Repérage global.
-      s.repo.setStage(run.id, 'triage');
-      const chunks = buildTriageChunks({
-        segments: c.segments,
-        durationMs: c.durationMs,
-        chunkMs: this.cfg.triageChunkMs,
-        scope: this.cfg.triageScope,
-        windows: c.windows,
-        policy: c.policy,
-        pseudonymizer: c.pseudonymizer,
-      });
-      await this.assertSameAsPrepared(prepared, chunks);
+      // Reprise : si les fenêtres de CETTE analyse ont été construites (indicateur persistant,
+      // vrai même pour zéro fenêtre), le repérage est terminé. Il n'est pas rejoué (une tranche
+      // en échec serait repayée pour rien, et le résumé du live, déjà écrit dans les requêtes
+      // Opus, changerait).
+      const current = s.repo.getRun(run.id)!;
+      const built = current.windowsBuiltAt !== null;
+      const existingWindows = built ? s.repo.listWindows(run.id) : [];
+      let streamSummary: string | null;
       const zones: TriageZone[] = [];
-      const summaries: string[] = [];
-      for (const [i, chunk] of chunks.entries()) {
-        const req = s.triageRequestFor(inp, chunk.text, chunk);
-        await this.recordTriageRequest(prepared, relDir, chunk.index, req);
-        const res = await executor.execute({
-          runId: run.id,
-          windowId: null,
-          chunkIndex: chunk.index,
-          req,
-          sentManifest: sentManifest(c.policy, chunk.stats, []),
-          parse: (t) => parseModelJson(TriageResultSchema, t),
-          signal,
-          forceRecall: run.forceRecall,
-          runRelDir: relDir,
+      if (built) {
+        streamSummary = current.streamSummary;
+        this.ctx.log.info(
+          { runId: run.id, windows: existingWindows.length },
+          'Reprise : repérage déjà fait, fenêtres existantes réutilisées',
+        );
+      } else {
+        // 1. Repérage global.
+        s.repo.setStage(run.id, 'triage');
+        const chunks = buildTriageChunks({
+          segments: c.segments,
+          durationMs: c.durationMs,
+          chunkMs: this.cfg.triageChunkMs,
+          scope: this.cfg.triageScope,
+          windows: c.windows,
+          policy: c.policy,
+          pseudonymizer: c.pseudonymizer,
         });
-        if (res.status === 'ok') {
-          zones.push(
-            ...this.saveTriage(run.id, chunk, res.value, res.callId, segmentsById, proposals),
-          );
-          const summary = res.value.streamSummary.trim();
-          if (summary) {
-            summaries.push(
-              `[${formatClock(chunk.startMs, false)}–${formatClock(chunk.endMs, false)}] ${summary}`,
+        await this.assertSameAsPrepared(prepared, chunks);
+        const summaries: string[] = [];
+        for (const [i, chunk] of chunks.entries()) {
+          const req = s.triageRequestFor(inp, chunk.text, chunk);
+          await this.recordTriageRequest(prepared, relDir, chunk.index, req);
+          const res = await executor.execute({
+            runId: run.id,
+            windowId: null,
+            chunkIndex: chunk.index,
+            req,
+            sentManifest: sentManifest(c.policy, chunk.stats, []),
+            parse: (t) => parseModelJson(TriageResultSchema, t),
+            signal,
+            forceRecall: run.forceRecall,
+            runRelDir: relDir,
+          });
+          if (res.status === 'ok') {
+            zones.push(
+              ...this.saveTriage(run.id, chunk, res.value, res.callId, segmentsById, proposals),
+            );
+            const summary = res.value.streamSummary.trim();
+            if (summary) {
+              summaries.push(
+                `[${formatClock(chunk.startMs, false)}–${formatClock(chunk.endMs, false)}] ${summary}`,
+              );
+            }
+          } else {
+            // Le repérage est facultatif : la tranche est ignorée, l'analyse continue.
+            this.ctx.log.warn(
+              { runId: run.id, chunk: chunk.index, status: res.status },
+              'Repérage : tranche non exploitable',
             );
           }
-        } else {
-          // Le repérage est facultatif : la tranche est ignorée, l'analyse continue.
-          this.ctx.log.warn(
-            { runId: run.id, chunk: chunk.index, status: res.status },
-            'Repérage : tranche non exploitable',
-          );
+          reportProgress(0.05 + (0.25 * (i + 1)) / Math.max(1, chunks.length));
         }
-        reportProgress(0.05 + (0.25 * (i + 1)) / Math.max(1, chunks.length));
+        streamSummary = summaries.length ? summaries.join('\n').slice(0, 4_000) : null;
+        s.repo.setStreamSummary(run.id, streamSummary);
       }
-      const streamSummary = summaries.length ? summaries.join('\n').slice(0, 4_000) : null;
-      s.repo.setStreamSummary(run.id, streamSummary);
 
       // 2. Fenêtres (créées une seule fois ; une reprise réutilise les mêmes).
       s.repo.setStage(run.id, 'windows');
-      let windows = s.repo.listWindows(run.id);
-      if (!windows.length) {
-        windows = await this.createWindows(run, inp, c, zones, relDir, signal);
-      }
+      const windows = built
+        ? existingWindows
+        : await this.createWindows(run, inp, c, zones, relDir, signal);
       // Toutes les requêtes Opus (fenêtres à signaux ET fenêtres nées du repérage, avec le
       // résumé réel) sont écrites AVANT le premier appel Opus.
       const deepReqs = await this.recordDeepRequests(inp, c, windows, streamSummary, relDir);
@@ -621,17 +638,22 @@ export class ClaudeRunner {
 
   private consolidate(runId: string, proposals: ProposalRepository) {
     const list = proposals.listProposals(runId, { includeMerged: true });
+    const anchored = proposals.anchoredIds(runId);
     const merged = consolidate(
-      list.map((p) => ({
-        id: p.id,
-        tier: p.tier,
-        relevance: p.relevance,
-        reliability: p.reliability,
-        startMs: p.srcStartMs,
-        endMs: p.srcEndMs,
-        punchlineMs: p.punchlineMs,
-        punchlineQuote: p.evidence.find((e) => e.segmentId === p.punchlineSegmentId)?.quote ?? '',
-      })),
+      // Une proposition rattachée mais fusionnée (cas théorique) n'est pas une cible possible.
+      list
+        .filter((p) => !(anchored.has(p.id) && p.mergedIntoId))
+        .map((p) => ({
+          anchored: anchored.has(p.id),
+          id: p.id,
+          tier: p.tier,
+          relevance: p.relevance,
+          reliability: p.reliability,
+          startMs: p.srcStartMs,
+          endMs: p.srcEndMs,
+          punchlineMs: p.punchlineMs,
+          punchlineQuote: p.evidence.find((e) => e.segmentId === p.punchlineSegmentId)?.quote ?? '',
+        })),
     );
     proposals.applyConsolidation(runId, merged);
   }
