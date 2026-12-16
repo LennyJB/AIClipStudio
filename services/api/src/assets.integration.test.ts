@@ -659,6 +659,11 @@ describe.skipIf(!enabled)('bibliothèque : vidéos (PR C2, FFmpeg réel)', () =>
   let clip: string;
   beforeAll(() => {
     fixtures = mkdtempSync(path.join(tmpdir(), 'acs-biblio-videos-'));
+    master ??= createTalkVideo(mkdtempSync(path.join(tmpdir(), 'acs-biblio-video-')), 180);
+    process.env.FAKE_WHISPER_SCENARIO = JSON.stringify({
+      language: 'fr',
+      tracks: { '0': SCENARIO_MIC, '1': SCENARIO_DISCORD },
+    });
     clip = path.join(fixtures, 'intro.mov');
     execFileSync(FFMPEG, [
       ...['-v', 'error', '-nostdin', '-y'],
@@ -811,4 +816,36 @@ describe.skipIf(!enabled)('bibliothèque : vidéos (PR C2, FFmpeg réel)', () =>
     expect(refused.statusCode).toBe(409);
     expect(refused.json<AssetBody>().error?.code).toBe('ASSET_MISSING');
   }, 300_000);
+
+  it('vidéo en calque dans un projet : lot accepté, rendu réussi (copie vérifiée), suppression refusée tant qu’elle est utilisée', async () => {
+    const inst = await setup();
+    const t = await prepare(inst);
+    await upload(inst, clip, { name: 'Intro.mov' });
+    await inst.services.runner.idle();
+    const [v] = (await req(inst, 'GET', '/api/media-assets?kind=video')).json<{
+      assets: VideoAsset[];
+    }>().assets;
+    const ok = await t.edit([
+      {
+        type: 'setEntity',
+        collection: 'video',
+        entity: {
+          id: 'intro',
+          assetId: v!.id,
+          timing: { anchor: 'edit', from: 'start', offsetMs: 500, durMs: 2000 },
+          srcInMs: 0,
+          frame: { x: 0.1, y: 0.1, w: 0.5, h: 0.28 },
+          opacity: 1,
+          z: 3,
+          gainDb: -6,
+          muted: false,
+        },
+      },
+    ]);
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    const r = await t.render();
+    expect(r.status, JSON.stringify(r.body)).toBe(202);
+    expect(t.renderRow(r.body.render!.id)).toMatchObject({ status: 'succeeded', error_code: null });
+    expect((await req(inst, 'DELETE', `/api/media-assets/${v!.id}`)).statusCode).toBe(409);
+  }, 400_000);
 });

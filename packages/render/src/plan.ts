@@ -67,7 +67,10 @@ import {
   type CaptionRole,
   type ClipProject,
   type ClipProjectV2,
+  type ColorAdjust,
   type ImageOverlayPlacement,
+  type VideoOverlayPlacement,
+  videoOverlayPlacements,
   type PlacedLayer,
   type SfxPlacement,
   type ResolvedEffect,
@@ -127,7 +130,9 @@ interface CommonInput {
 }
 
 export interface PlanAssetInput {
-  kind: 'image' | 'audio';
+  kind: 'image' | 'audio' | 'video';
+  /** Vidéo : a-t-elle du son ? */
+  hasAudio?: boolean;
   /** Nom relatif au dossier de travail (`asset-<id>.png|wav`). */
   file: string;
   sha256: string;
@@ -137,7 +142,7 @@ export interface PlanAssetInput {
 /** Entrée FFmpeg d'un média de la bibliothèque (après les entrées de la source). */
 export interface PlanAsset {
   id: string;
-  kind: 'image' | 'audio';
+  kind: 'image' | 'audio' | 'video';
   file: string;
   sha256: string;
 }
@@ -202,10 +207,40 @@ export interface RenderPlan {
   /** Médias de la bibliothèque (entrées FFmpeg après celles de la source). Absent sinon. */
   assets?: PlanAsset[];
   /** Calques image et effets sonores placés (temps montage). Absent sinon. */
-  media?: { overlays: ImageOverlayPlacement[]; sfx: SfxPlacement[] };
+  media?: {
+    overlays: ImageOverlayPlacement[];
+    sfx: SfxPlacement[];
+    videos?: VideoOverlayPlacement[];
+  };
 }
 
 const MIX_LIKE = new Set(['mix', 'unknown']);
+
+/** Transitions du document → transitions `xfade` de FFmpeg. */
+const XFADE: Record<string, string> = {
+  crossfade: 'fade',
+  fade_black: 'fadeblack',
+  slide_left: 'slideleft',
+  slide_up: 'slideup',
+};
+
+/**
+ * Chevauchement (transition d'entrée) du segment placé `k` avec le précédent, en images de sortie
+ * (grille du rendu) et en millisecondes ; null : coupe franche.
+ */
+function overlapOf(c: Compiled, k: number): { frames: number; ms: number; kind: string } | null {
+  const seg = c.d.segments[k];
+  const prev = c.placed[k - 1];
+  const cur = c.placed[k];
+  if (!seg || !prev || !cur || seg.kind === 'gap' || !seg.transitionIn) return null;
+  const frames = prev.firstFrame + prev.frames - cur.firstFrame;
+  if (frames <= 0) return null;
+  return {
+    frames,
+    ms: prev.editEndMs - cur.editStartMs,
+    kind: XFADE[seg.transitionIn.kind] ?? 'fade',
+  };
+}
 const SAMPLE_RATE = 48_000;
 
 /* ------------------------------------------------------------------ */
@@ -213,20 +248,12 @@ const SAMPLE_RATE = 48_000;
 /* ------------------------------------------------------------------ */
 
 /**
- * Fonctions du document que le moteur ne rend pas encore : les extensions v3 (vitesse,
- * transitions, couleur, vidéos importées), rendues à la PR C3. Refus EXPLICITE : une fonction
- * ignorée serait un défaut silencieux (le rendu ne ressemblerait pas à l'aperçu).
+ * Fonctions du document que le moteur ne rend pas encore : AUCUNE depuis la PR C3 (vitesse,
+ * transitions, couleur et vidéos en calques rendues). Conservé pour un refus EXPLICITE si le
+ * modèle s'enrichit avant le moteur : une fonction ignorée serait un défaut silencieux.
  */
-export function unsupportedRenderFeatures(d: ClipProjectV2): string[] {
-  const out: string[] = [];
-  const shown = d.segments.filter((s) => s.kind !== 'gap');
-  if (shown.some((s) => s.kind === 'source' && s.speed !== 1)) out.push('vitesse différente de 1');
-  if (shown.some((s) => s.transitionIn !== undefined)) out.push('transitions entre passages');
-  if (d.color !== undefined || shown.some((s) => s.color !== undefined)) {
-    out.push('réglages de couleur');
-  }
-  if (d.videos !== undefined) out.push('vidéos importées en calques');
-  return out;
+export function unsupportedRenderFeatures(_d: ClipProjectV2): string[] {
+  return [];
 }
 
 /** Effets du catalogue de l'étape 6 : rendus par le graphe de l'étape 6 (un segment). */
@@ -266,8 +293,37 @@ interface PlannedEffect {
 const zoomFactor = (e: ResolvedEffect) =>
   Math.min(e.type === 'zoom' ? 3 : 1.3, Math.max(1, e.params['factor'] ?? 1));
 
+/** Style d'un segment (v3) : vitesse et couleur effective (la sienne, sinon celle du clip). */
+interface SegmentStyle {
+  speed: number;
+  color: string | null;
+}
+
+/**
+ * Filtre de couleur (v3) : `eq` (luminosité, contraste, saturation) puis, si la température
+ * n'est pas neutre, `colorbalance` (rouges +, bleus − pour réchauffer ; l'inverse pour
+ * refroidir). null : réglage neutre ou absent (aucun filtre, graphe inchangé).
+ */
+export function colorFilter(c: ColorAdjust | undefined): string | null {
+  if (!c) return null;
+  const neutral =
+    c.brightness === 0 && c.contrast === 1 && c.saturation === 1 && c.temperature === 0;
+  if (neutral) return null;
+  const parts = [
+    `eq=brightness=${num(c.brightness)}:contrast=${num(c.contrast)}:saturation=${num(c.saturation)}`,
+  ];
+  if (c.temperature !== 0) {
+    const k = num(Math.round(c.temperature * 0.15 * 1000) / 1000);
+    const nk = num(Math.round(-c.temperature * 0.15 * 1000) / 1000);
+    parts.push(`colorbalance=rs=${k}:rm=${k}:bs=${nk}:bm=${nk}`);
+  }
+  return parts.join(',');
+}
+
 interface Compiled {
   d: ClipProjectV2;
+  /** Vitesse et couleur de chaque segment (même ordre que `placed`). */
+  styles: SegmentStyle[];
   /** Effets actifs résolus (temps montage), fonctions de l'éditeur comprises. */
   resolved: ResolvedEffect[];
   overlays: TextOverlayLine[];
@@ -289,6 +345,9 @@ interface Compiled {
   /** Médias de la bibliothèque : entrées, calques image placés, effets sonores placés. */
   assets: PlanAsset[];
   imageOverlays: ImageOverlayPlacement[];
+  /** Vidéos en calques (v3) et celles dont le son est mixé. */
+  videos: VideoOverlayPlacement[];
+  videoAudio: VideoOverlayPlacement[];
   sfx: SfxPlacement[];
 }
 
@@ -393,9 +452,10 @@ function compile(i: RenderPlanV2Input): Compiled {
 
   // Médias de la bibliothèque : chacun fourni (copié et vérifié) avec le bon type, sinon refus.
   const media = i.assets ?? {};
-  const wanted = new Map<string, 'image' | 'audio'>();
+  const wanted = new Map<string, 'image' | 'audio' | 'video'>();
   for (const o of d.overlays) if (o.kind !== 'text' && o.assetId) wanted.set(o.assetId, 'image');
   if (!d.audio.silent) for (const s of d.audio.sfx) wanted.set(s.assetId, 'audio');
+  for (const v of d.videos ?? []) wanted.set(v.assetId, 'video');
   const absent = [...wanted].filter(([id, kind]) => media[id]?.kind !== kind).map(([id]) => id);
   if (absent.length) {
     throw new RenderPlanError(
@@ -410,8 +470,21 @@ function compile(i: RenderPlanV2Input): Compiled {
     if (a.kind === 'audio' && a.durationMs) durations[id] = a.durationMs;
   }
   const sfx = tracks.length ? sfxPlacements(d, durations) : [];
+  const videoDurations: Record<string, number> = {};
+  for (const [id, a] of Object.entries(media)) {
+    if (a.kind === 'video' && a.durationMs) videoDurations[id] = a.durationMs;
+  }
+  const videos = videoOverlayPlacements(d, videoDurations);
+  // Son des vidéos : seulement avec un export sonore, une vidéo qui a du son et non coupée.
+  const videoAudio = tracks.length
+    ? videos.filter((v) => !v.muted && media[v.assetId]?.hasAudio === true)
+    : [];
   const usedIds = [
-    ...new Set([...imageOverlays.map((o) => o.assetId), ...sfx.map((s) => s.assetId)]),
+    ...new Set([
+      ...imageOverlays.map((o) => o.assetId),
+      ...sfx.map((s) => s.assetId),
+      ...videos.map((v) => v.assetId),
+    ]),
   ].sort();
   const assets: PlanAsset[] = usedIds.map((id) => ({
     id,
@@ -464,16 +537,25 @@ function compile(i: RenderPlanV2Input): Compiled {
     };
     if (s.kind === 'gap') return { ...base, input: null, srcMs: null };
     const srcMs = s.kind === 'source' ? s.srcStartMs : s.srcAtMs;
+    // Durée LUE dans la source : durée montage × vitesse (exactement la plage du segment).
     inputs.push({
       srcStartMs: srcMs,
-      durationMs: s.kind === 'source' ? p.editEndMs - p.editStartMs : 0,
+      durationMs: s.kind === 'source' ? Math.round((p.editEndMs - p.editStartMs) * s.speed) : 0,
     });
     return { ...base, input: inputs.length - 1, srcMs };
   });
 
   const editor = needsEditorGraph(d, resolved);
+  const styles: SegmentStyle[] = d.segments.map((s) =>
+    s.kind === 'gap'
+      ? { speed: 1, color: null }
+      : { speed: s.kind === 'source' ? s.speed : 1, color: colorFilter(s.color ?? d.color) },
+  );
+  const styled =
+    styles.some((x) => x.speed !== 1 || x.color !== null) || (d.videos?.length ?? 0) > 0;
   return {
     d,
+    styles,
     resolved,
     overlays,
     editor,
@@ -488,17 +570,19 @@ function compile(i: RenderPlanV2Input): Compiled {
     effects,
     lines,
     graph,
-    single: segments.length === 1 && segments[0]!.kind === 'source' && !editor,
+    single: segments.length === 1 && segments[0]!.kind === 'source' && !editor && !styled,
     camZooms: toWindows('reaction_hold'),
     assets,
     imageOverlays,
+    videos,
+    videoAudio,
     sfx,
   };
 }
 
 /** Nom d'un média dans le dossier de travail : forme fixe, aucun caractère interprétable. */
 function safeAssetName(name: string): string {
-  if (!/^asset-[0-9a-f]{64}\.(png|wav)$/u.test(name)) {
+  if (!/^asset-[0-9a-f]{64}\.(png|wav|mp4)$/u.test(name)) {
     throw new RangeError(`nom de média refusé : ${name}`);
   }
   return name;
@@ -615,34 +699,77 @@ function compositeFx(c: Compiled): CompositeEffects {
  * sur [début, fin[ du temps montage. Ils ne touchent jamais l'image source : les aplats de
  * confidentialité, posés avant, ne peuvent pas être découverts. `retime` : image exacte.
  */
+/** Calque posé sur l'image composée : image de la bibliothèque ou vidéo importée (v3). */
+type StackItem =
+  ({ type: 'image' } & ImageOverlayPlacement) | ({ type: 'video' } & VideoOverlayPlacement);
+
+/** Ordre d'empilement commun aux images et aux vidéos : z, identifiant, début. */
+function stackOf(
+  images: readonly ImageOverlayPlacement[],
+  videos: readonly VideoOverlayPlacement[],
+): StackItem[] {
+  return [
+    ...images.map((p) => ({ type: 'image' as const, ...p })),
+    ...videos.map((p) => ({ type: 'video' as const, ...p })),
+  ].sort((a, b) => a.z - b.z || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) || a.startMs - b.startMs);
+}
+
+/**
+ * Calques (images de la bibliothèque, vidéos importées) posés sur l'image COMPOSÉE, dans l'ordre
+ * d'empilement : chacun est étiré à son cadre (pixels arrondis comme le canvas), opacité
+ * appliquée au canal alpha, visible sur [début, fin[ du temps montage. Ils ne touchent jamais
+ * l'image source : les aplats de confidentialité, posés avant, ne peuvent pas être découverts.
+ * Vidéo : extrait [videoStart, videoStart + durée[ recalé sur son début montage, à la cadence de
+ * sortie. `retime` : image exacte (une image par calque, vidéos lues à l'instant voulu).
+ */
 function overlayParts(
   c: Compiled,
   input: string,
-  placements: readonly ImageOverlayPlacement[],
+  placements: readonly StackItem[],
   inputOf: (assetId: string) => number,
   retime: string | null,
+  videoInputOf: (k: number) => number = () => -1,
 ): { parts: string[]; output: string } {
   const g = c.graph;
   const parts: string[] = [];
   const uses = new Map<string, number>();
-  for (const p of placements) uses.set(p.assetId, (uses.get(p.assetId) ?? 0) + 1);
+  for (const p of placements) {
+    if (retime && p.type === 'video') continue; // image exacte : une entrée par vidéo visible
+    uses.set(p.assetId, (uses.get(p.assetId) ?? 0) + 1);
+  }
   const labels = new Map<string, string[]>();
   for (const [id, n] of uses) {
     const idx = inputOf(id);
     const outs = Array.from({ length: n }, (_, j) => `[im${idx}_${j}]`);
+    const isVideo = placements.some((p) => p.assetId === id && p.type === 'video');
     parts.push(
-      `[${idx}:v]format=rgba${retime ? `,${retime}` : ''}${n > 1 ? `,split=${n}` : ''}${outs.join('')}`,
+      isVideo
+        ? `[${idx}:v]${n > 1 ? `split=${n}` : 'null'}${outs.join('')}`
+        : `[${idx}:v]format=rgba${retime ? `,${retime}` : ''}${n > 1 ? `,split=${n}` : ''}${outs.join('')}`,
     );
     labels.set(id, outs);
   }
   let cur = input;
   placements.forEach((p, k) => {
     const r = overlayPixelRect(p.frame, g.outWidth, g.outHeight);
-    const src = labels.get(p.assetId)!.shift()!;
     const alpha = p.opacity < 1 ? `,colorchannelmixer=aa=${num(p.opacity)}` : '';
-    parts.push(`${src}scale=${r.w}:${r.h}:flags=lanczos${alpha}[ovi${k}]`);
+    let src: string;
+    let head = '';
+    if (p.type === 'video') {
+      if (retime) {
+        src = `[${videoInputOf(k)}:v]`;
+        head = `trim=end_frame=1,${retime},format=rgba,`;
+      } else {
+        src = labels.get(p.assetId)!.shift()!;
+        head = `trim=start=${num(p.videoStartMs / 1000)}:duration=${num((p.endMs - p.startMs) / 1000)},setpts=PTS-STARTPTS+${num(p.startMs / 1000)}/TB,fps=${num(g.fps)},format=rgba,`;
+      }
+    } else {
+      src = labels.get(p.assetId)!.shift()!;
+    }
+    parts.push(`${src}${head}scale=${r.w}:${r.h}:flags=lanczos${alpha}[ovi${k}]`);
+    const eof = p.type === 'video' && !retime ? 'pass' : 'repeat';
     parts.push(
-      `${cur}[ovi${k}]overlay=x=${r.x}:y=${r.y}:format=auto:eof_action=repeat:enable='gte(t,${num(p.startMs / 1000)})*lt(t,${num(p.endMs / 1000)})'[ov${k}]`,
+      `${cur}[ovi${k}]overlay=x=${r.x}:y=${r.y}:format=auto:eof_action=${eof}:enable='gte(t,${num(p.startMs / 1000)})*lt(t,${num(p.endMs / 1000)})'[ov${k}]`,
     );
     cur = `[ov${k}]`;
   });
@@ -657,8 +784,9 @@ function videoTail(
   c: Compiled,
   input: string,
   at: string | null,
-  overlays: readonly ImageOverlayPlacement[] = [],
+  overlays: readonly StackItem[] = [],
   inputOf: (assetId: string) => number = () => -1,
+  videoInputOf: (k: number) => number = () => -1,
 ): string[] {
   const g = c.graph;
   const fx = compositeFx(c);
@@ -691,7 +819,7 @@ function videoTail(
   parts.push(
     `${cur}${compositionTail({ ...g, zooms, subtitlesFile: null }, extra).join(',')}[ovbase]`,
   );
-  const ov = overlayParts(c, '[ovbase]', overlays, inputOf, at);
+  const ov = overlayParts(c, '[ovbase]', overlays, inputOf, at, videoInputOf);
   parts.push(...ov.parts);
   parts.push(`${ov.output}${compositionTail({ ...g, zooms: [] }).join(',')}[v]`);
   return parts;
@@ -765,6 +893,39 @@ function sfxParts(c: Compiled, inputOf: (assetId: string) => number) {
 }
 
 /**
+ * Son des vidéos en calques (v3) : extrait exact (échantillons) à partir de `videoStart`, gain,
+ * placement à l'instant montage, silence jusqu'à la fin du clip. Mixé comme les effets sonores
+ * (avant la normalisation, hors atténuation et bips de l'enregistrement).
+ */
+function videoAudioParts(c: Compiled, inputOf: (assetId: string) => number) {
+  const parts: string[] = [];
+  const labels: string[] = [];
+  if (!c.videoAudio.length) return { parts, labels };
+  const samples = (ms: number) => Math.round((ms * SAMPLE_RATE) / 1000);
+  const total = samples(c.durationMs);
+  const uses = new Map<string, number>();
+  for (const p of c.videoAudio) uses.set(p.assetId, (uses.get(p.assetId) ?? 0) + 1);
+  const pool = new Map<string, string[]>();
+  for (const [id, n] of uses) {
+    const idx = inputOf(id);
+    const outs = Array.from({ length: n }, (_, j) => `[va${idx}_${j}]`);
+    parts.push(`[${idx}:a]${audioFormat}${n > 1 ? `,asplit=${n}` : ''}${outs.join('')}`);
+    pool.set(id, outs);
+  }
+  c.videoAudio.forEach((p, k) => {
+    const src = pool.get(p.assetId)!.shift()!;
+    const start = samples(p.videoStartMs);
+    const len = samples(p.endMs) - samples(p.startMs);
+    const label = `[vfx${k}]`;
+    parts.push(
+      `${src}atrim=start_sample=${start}:end_sample=${start + len},asetpts=PTS-STARTPTS,${gainFilter(p.gainDb)},adelay=delays=${samples(p.startMs)}S:all=1,apad,atrim=end_sample=${total}${label}`,
+    );
+    labels.push(label);
+  });
+  return { parts, labels };
+}
+
+/**
  * Graphe de plusieurs segments : une branche par segment (image source → aplats permanents et
  * temporels → nombre exact d'images → flou créatif → disposition), concaténation, effets de
  * l'image composée, textes. Audio : une branche par segment et par piste (extrait exact avec
@@ -792,13 +953,23 @@ function multiGraph(c: Compiled, loudnorm: boolean): string {
         );
       } else {
         const durMs = s.editEndMs - s.editStartMs;
+        const { speed, color: col } = c.styles[k]!;
+        const masks = maskFilters(c.d.masks, src, {
+          srcStartMs: s.srcMs!,
+          srcEndMs: s.srcMs! + (s.kind === 'source' ? Math.round(durMs * speed) : 0),
+          frozenAtMs: s.kind === 'freeze' ? s.srcMs! : null,
+        });
+        // Vitesse ≠ 1 : cadence, couleur et aplats en temps SOURCE (instants des masques
+        // temporels), puis horodatages EXACTS de la vitesse (indice d'image, base de temps fine)
+        // et cadence arrondie vers le haut : l'image de sortie m montre l'image source
+        // floor(m × vitesse), sans dérive ni image sautée (vérifié de 0,5 à 2×).
         const prelude = [
           `fps=${F}`,
-          ...maskFilters(c.d.masks, src, {
-            srcStartMs: s.srcMs!,
-            srcEndMs: s.srcMs! + (s.kind === 'source' ? durMs : 0),
-            frozenAtMs: s.kind === 'freeze' ? s.srcMs! : null,
-          }),
+          ...(col ? [col] : []),
+          ...masks,
+          ...(speed === 1
+            ? []
+            : [`settb=1/720000`, `setpts=N/(${F}*${num(speed)}*TB)`, `fps=${F}:round=up`]),
         ].join(',');
         const frames =
           s.kind === 'source'
@@ -824,9 +995,32 @@ function multiGraph(c: Compiled, loudnorm: boolean): string {
       videoLabels.push(`[v${k}]`);
     }
   });
-  parts.push(`${videoLabels.join('')}concat=n=${videoLabels.length}:v=1:a=0[cat]`);
+  const transitions = c.placed.map((_, k) => overlapOf(c, k));
+  if (!transitions.some(Boolean)) {
+    parts.push(`${videoLabels.join('')}concat=n=${videoLabels.length}:v=1:a=0[cat]`);
+  } else {
+    // Transitions (v3) : les deux branches se chevauchent ; `xfade` démarre à la première image
+    // du segment entrant (grille de sortie) et dure exactement le chevauchement en images.
+    let acc: string | null = null;
+    c.placed.forEach((s, k) => {
+      if (s.frames <= 0) return;
+      const label = `[v${k}]`;
+      if (acc === null) {
+        acc = label;
+        return;
+      }
+      const o = transitions[k];
+      parts.push(
+        o
+          ? `${acc}${label}xfade=transition=${o.kind}:duration=${num(o.frames / g.fps)}:offset=${num(s.firstFrame / g.fps)}[x${k}]`
+          : `${acc}${label}concat=n=2:v=1:a=0[x${k}]`,
+      );
+      acc = `[x${k}]`;
+    });
+    parts.push(`${acc!}null[cat]`);
+  }
   const assetInput = (id: string) => c.inputs.length + c.assets.findIndex((a) => a.id === id);
-  parts.push(...videoTail(c, '[cat]', null, c.imageOverlays, assetInput));
+  parts.push(...videoTail(c, '[cat]', null, stackOf(c.imageOverlays, c.videos), assetInput));
 
   if (c.tracks.length) {
     const audioFx = c.resolved.filter((e) => EFFECT_CATALOG[e.type].category === 'audio');
@@ -845,26 +1039,55 @@ function multiGraph(c: Compiled, loudnorm: boolean): string {
           return label;
         }
         const fade = Math.min(RACCORD_FADE_MS, durMs / 2) / 1000;
-        const auto = automationFilter(automation, s.srcMs!, s.srcMs! + durMs);
+        const { speed } = c.styles[k]!;
+        const auto = automationFilter(automation, s.srcMs!, s.srcMs! + Math.round(durMs * speed));
+        // Raccords : fondus de 8 ms, sauf là où une transition fond déjà les deux sons.
         const fades = [
-          ...(auto ? [auto] : []),
-          ...(k > 0 ? [`afade=t=in:st=0:d=${num(fade)}`] : []),
-          ...(k < n - 1 ? [`afade=t=out:st=${num(durMs / 1000 - fade)}:d=${num(fade)}`] : []),
+          ...(auto && speed === 1 ? [auto] : []),
+          ...(k > 0 && !transitions[k] ? [`afade=t=in:st=0:d=${num(fade)}`] : []),
+          ...(k < n - 1 && !transitions[k + 1]
+            ? [`afade=t=out:st=${num(durMs / 1000 - fade)}:d=${num(fade)}`]
+            : []),
         ];
+        // Vitesse ≠ 1 : automatisation en temps SOURCE, puis `atempo` (hauteur conservée).
+        const tempo = speed === 1 ? '' : `${auto ? `,${auto}` : ''},atempo=${num(speed)}`;
         parts.push(
-          `[${s.input}:a:${t.audioIndex}]${audioFormat},asetpts=PTS-STARTPTS,apad,atrim=end_sample=${samples}${fades.map((f) => `,${f}`).join('')}${label}`,
+          `[${s.input}:a:${t.audioIndex}]${audioFormat},asetpts=PTS-STARTPTS${tempo},apad,atrim=end_sample=${samples}${fades.map((f) => `,${f}`).join('')}${label}`,
         );
         return label;
       });
-      parts.push(
-        `${labels.join('')}concat=n=${n}:v=0:a=1,${gainFilter(t.gainDb)}${sourceFx ? `,${sourceFx}` : ''}[t${ti}]`,
-      );
+      const tail = `${gainFilter(t.gainDb)}${sourceFx ? `,${sourceFx}` : ''}[t${ti}]`;
+      if (!transitions.some(Boolean)) {
+        parts.push(`${labels.join('')}concat=n=${n}:v=0:a=1,${tail}`);
+      } else {
+        // Transitions : fondu enchaîné des deux sons sur exactement le chevauchement.
+        let acc = labels[0]!;
+        labels.slice(1).forEach((label, j) => {
+          const k = j + 1;
+          const o = transitions[k];
+          const out = `[ax${k}_${ti}]`;
+          parts.push(
+            o
+              ? `${acc}${label}acrossfade=ns=${Math.round((o.ms * SAMPLE_RATE) / 1000)}:c1=tri:c2=tri${out}`
+              : `${acc}${label}concat=n=2:v=0:a=1${out}`,
+          );
+          acc = out;
+        });
+        parts.push(`${acc}${tail}`);
+      }
     });
     const tones = bleepToneParts(audioFx, c.durationMs / 1000, audioFormat);
     parts.push(...tones.parts);
     const sfx = sfxParts(c, assetInput);
     parts.push(...sfx.parts);
-    const inputs = [...c.tracks.map((_, k) => `[t${k}]`), ...tones.labels, ...sfx.labels];
+    const vids = videoAudioParts(c, assetInput);
+    parts.push(...vids.parts);
+    const inputs = [
+      ...c.tracks.map((_, k) => `[t${k}]`),
+      ...tones.labels,
+      ...sfx.labels,
+      ...vids.labels,
+    ];
     const mixed = inputs.length > 1;
     if (mixed) {
       parts.push(
@@ -919,7 +1142,14 @@ export function buildRenderPlanV2(i: RenderPlanV2Input): RenderPlan {
     captionLines: c.lines.length,
     ...(c.single ? {} : { inputs: c.inputs, segments: c.placed }),
     ...(c.assets.length
-      ? { assets: c.assets, media: { overlays: c.imageOverlays, sfx: c.sfx } }
+      ? {
+          assets: c.assets,
+          media: {
+            overlays: c.imageOverlays,
+            sfx: c.sfx,
+            ...(c.videos.length ? { videos: c.videos } : {}),
+          },
+        }
       : {}),
   };
 }
@@ -963,12 +1193,16 @@ export interface FramePlan {
   frameTimeMs: number;
   /** Lecture de la source (null pendant un vide). */
   input: { srcMs: number } | null;
+  /** Pendant une transition : seconde lecture de la source (passage entrant). */
+  secondInput?: { srcMs: number };
   probeBytes: number;
   graph: string;
   ass: string | null;
   preset: RenderPreset;
   /** Images de la bibliothèque visibles à cet instant (entrées après la source). */
   assets: PlanAsset[];
+  /** Vidéos en calques visibles (entrées après les images), lues à l'instant voulu. */
+  videos: { file: string; atMs: number }[];
 }
 
 const exactSec = (s: number) => Number(s.toFixed(6)).toString();
@@ -978,6 +1212,61 @@ const exactSec = (s: number) => Number(s.toFixed(6)).toString();
  * mêmes zooms, mêmes sous-titres (horodatage de l'image = instant de sortie). Pendant un arrêt sur
  * image : l'image figée ; pendant un vide : le fond.
  */
+/**
+ * Image exacte d'UN segment (source ou arrêt sur image) à l'image de sortie `j` : lecture de
+ * l'entrée `inputIdx`, couleur, aplats à l'instant source, flou créatif, disposition → `out`.
+ */
+function frameBranch(
+  c: Compiled,
+  seg: PlanSegment,
+  j: number,
+  T: number,
+  at: string,
+  inputIdx: number,
+  out: string,
+  sfx: string,
+): { parts: string[]; srcMs: number } {
+  const g = c.graph;
+  const parts: string[] = [];
+  const style = c.styles[c.placed.indexOf(seg)]!;
+  // Même image source que l'export : floor(m × vitesse) images après le début du segment.
+  const offsetMs =
+    seg.kind === 'source'
+      ? (Math.floor((j - seg.firstFrame) * style.speed + 1e-9) * 1000) / c.fps
+      : 0;
+  const srcAt = seg.srcMs! + offsetMs;
+  // Aplats à l'instant source de l'image (temporels compris, marge de sécurité comprise).
+  const masks = maskFilters(c.d.masks, dims(c).src, {
+    srcStartMs: srcAt,
+    srcEndMs: srcAt,
+    frozenAtMs: srcAt,
+  });
+  const pre = [
+    'setpts=PTS-STARTPTS',
+    `fps=${num(g.fps)}`,
+    ...(style.color ? [style.color] : []),
+    ...masks,
+    'setpts=PTS-STARTPTS',
+    'trim=end_frame=1',
+    at,
+  ].join(',');
+  const blurs = blursFor(c, seg, 0, T);
+  const camWindows = c.d.layout.preset === 'facecam_top' ? g.facecamZooms : c.camZooms;
+  if (blurs.length) {
+    parts.push(`[${inputIdx}:v]${pre}[fr${sfx}]`);
+    const blur = blurParts(`[fr${sfx}]`, blurs, sfx);
+    parts.push(...blur.parts);
+    parts.push(
+      ...branchLayout(c, seg.id, { input: blur.output, pre: '', output: out, sfx }, camWindows),
+    );
+  } else {
+    parts.push(
+      ...branchLayout(c, seg.id, { input: `[${inputIdx}:v]`, pre, output: out, sfx }, camWindows),
+    );
+  }
+  return { parts, srcMs: srcAt };
+}
+
 export function buildFramePlan(i: RenderPlanV2Input, atEditMs: number): FramePlan {
   const c = compile(i);
   const g = c.graph;
@@ -990,62 +1279,68 @@ export function buildFramePlan(i: RenderPlanV2Input, atEditMs: number): FramePla
   const at = `setpts=${exactSec(T)}/TB`;
   const parts: string[] = [];
   let input: FramePlan['input'] = null;
+  let secondInput: FramePlan['input'] = null;
   if (seg.kind === 'gap') {
     parts.push(
       `color=c=${color(c.d.layout.background)}:s=${g.outWidth}x${g.outHeight}:r=${num(g.fps)},trim=end_frame=1,${at},format=yuv420p,setsar=1[comp]`,
     );
   } else {
-    const offsetMs = seg.kind === 'source' ? ((j - seg.firstFrame) * 1000) / c.fps : 0;
-    const srcAt = seg.srcMs! + offsetMs;
-    input = { srcMs: srcAt };
-    // Aplats à l'instant source de l'image (temporels compris, marge de sécurité comprise).
-    const masks = maskFilters(c.d.masks, dims(c).src, {
-      srcStartMs: srcAt,
-      srcEndMs: srcAt,
-      frozenAtMs: srcAt,
-    });
-    const pre = [
-      'setpts=PTS-STARTPTS',
-      `fps=${num(g.fps)}`,
-      ...masks,
-      'setpts=PTS-STARTPTS',
-      'trim=end_frame=1',
-      at,
-    ].join(',');
-    const blurs = blursFor(c, seg, 0, T);
-    const camWindows = c.d.layout.preset === 'facecam_top' ? g.facecamZooms : c.camZooms;
-    if (blurs.length) {
-      parts.push(`[0:v]${pre}[fr]`);
-      const blur = blurParts('[fr]', blurs, '');
-      parts.push(...blur.parts);
-      parts.push(
-        ...branchLayout(
-          c,
-          seg.id,
-          { input: blur.output, pre: '', output: '[comp]', sfx: '' },
-          camWindows,
-        ),
-      );
+    const k = c.placed.indexOf(seg);
+    const next = c.placed[k + 1];
+    const o =
+      next && next.frames > 0 && next.firstFrame <= j && next.kind !== 'gap'
+        ? overlapOf(c, k + 1)
+        : null;
+    if (!o) {
+      const a = frameBranch(c, seg, j, T, at, 0, '[comp]', '');
+      parts.push(...a.parts);
+      input = { srcMs: a.srcMs };
     } else {
+      // Pendant une transition : les deux images exactes, mêlées comme l'export (`xfade` sur le
+      // chevauchement, même progression à cette image).
+      const a = frameBranch(c, seg, j, T, at, 0, '[fa]', '_a');
+      const b = frameBranch(c, next!, j, T, at, 1, '[fb]', '_b');
+      parts.push(...a.parts, ...b.parts);
+      input = { srcMs: a.srcMs };
+      secondInput = { srcMs: b.srcMs };
+      const n = o.frames;
+      const m = j - next!.firstFrame;
+      const hold = `loop=loop=${n - 1}:size=1:start=0,setpts=N/(${num(g.fps)}*TB)`;
+      parts.push(`[fa]${hold}[la]`, `[fb]${hold}[lb]`);
       parts.push(
-        ...branchLayout(c, seg.id, { input: '[0:v]', pre, output: '[comp]', sfx: '' }, camWindows),
+        `[la][lb]xfade=transition=${o.kind}:duration=${num(n / g.fps)}:offset=0,trim=start_frame=${m}:end_frame=${m + 1},${at}[comp]`,
       );
     }
   }
   // Calques image visibles à l'instant de l'image de sortie (même règle [début, fin[ que l'export).
   const ms = T * 1000;
-  const visible = c.imageOverlays.filter((o) => o.startMs <= ms + 1e-6 && ms + 1e-6 < o.endMs);
+  const shown = <P extends { startMs: number; endMs: number }>(o: P) =>
+    o.startMs <= ms + 1e-6 && ms + 1e-6 < o.endMs;
+  const visible = c.imageOverlays.filter(shown);
+  const visibleVideos = c.videos.filter(shown);
+  const stack = stackOf(visible, visibleVideos);
   const frameAssets = c.assets.filter(
     (a) => a.kind === 'image' && visible.some((o) => o.assetId === a.id),
   );
-  const first = input ? 1 : 0;
+  const first = (input ? 1 : 0) + (secondInput ? 1 : 0);
   const inputOf = (id: string) => first + frameAssets.findIndex((a) => a.id === id);
-  parts.push(...videoTail(c, '[comp]', at, visible, inputOf));
+  // Vidéos visibles : une entrée chacune (après les images), lue à l'instant de la vidéo voulu.
+  const videoFrames = stack
+    .map((p, k) => ({ p, k }))
+    .filter((x): x is { p: StackItem & { type: 'video' }; k: number } => x.p.type === 'video');
+  const videoInputOf = (k: number) =>
+    first + frameAssets.length + videoFrames.findIndex((x) => x.k === k);
+  parts.push(...videoTail(c, '[comp]', at, stack, inputOf, videoInputOf));
   return {
     assets: frameAssets,
+    videos: videoFrames.map(({ p }) => ({
+      file: c.assets.find((a) => a.id === p.assetId)!.file,
+      atMs: p.videoStartMs + (ms - p.startMs),
+    })),
     atEditMs: t,
     frameTimeMs: T * 1000,
     input,
+    ...(secondInput ? { secondInput } : {}),
     probeBytes: i.probeBytes,
     graph: parts.join(';'),
     ass:

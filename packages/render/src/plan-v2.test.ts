@@ -346,8 +346,8 @@ describe('fond du vide : couleur de la mise en page', () => {
   });
 });
 
-describe('extensions v3 du document (rendues à la PR C3)', () => {
-  it('vitesse, transition, couleur, vidéo : refus explicite et nommé, jamais ignorées en silence', () => {
+describe('extensions v3 du document (PR C3)', () => {
+  it('vitesse, transition, couleur, vidéo : rendues (rien n’est refusé) ; vidéo absente de la bibliothèque : refus explicite', () => {
     const base = doc();
     const [first] = base.segments;
     if (first?.kind !== 'source') throw new Error('segment source attendu');
@@ -381,16 +381,31 @@ describe('extensions v3 du document (rendues à la PR C3)', () => {
         },
       ],
     });
-    expect(unsupportedRenderFeatures(d)).toEqual([
-      'vitesse différente de 1',
-      'transitions entre passages',
-      'réglages de couleur',
-      'vidéos importées en calques',
-    ]);
+    expect(unsupportedRenderFeatures(d)).toEqual([]);
+    // Vidéo référencée mais non fournie (copie vérifiée absente) : refus, jamais ignorée.
     expect(() => buildRenderPlanV2(input(d))).toThrow(
-      expect.objectContaining({ code: 'RENDER_FEATURE_UNSUPPORTED' }),
+      expect.objectContaining({ code: 'ASSET_MISSING' }),
     );
-    // Document sans extension : rien à refuser.
+    const VID = 'c'.repeat(64);
+    const pl = buildRenderPlanV2({
+      ...input(d),
+      assets: {
+        [VID]: {
+          kind: 'video',
+          file: `asset-${VID}.mp4`,
+          sha256: VID,
+          durationMs: 5_000,
+          hasAudio: false,
+        },
+      },
+    });
+    expect(pl.filterComplex).toContain('xfade=transition=fade');
+    expect(pl.filterComplex).toContain('round=up');
+    expect(pl.filterComplex).toContain('eq=brightness=0.1');
+    expect(pl.filterComplex).toContain(`trim=start=0:duration=1,setpts=PTS-STARTPTS+0/TB`);
+    expect(pl.assets).toEqual([{ id: VID, kind: 'video', file: `asset-${VID}.mp4`, sha256: VID }]);
+    // Vidéo muette : aucun son de vidéo dans le mixage.
+    expect(pl.filterComplex).not.toContain('[vfx0]');
     expect(unsupportedRenderFeatures(base)).toEqual([]);
   });
 });
