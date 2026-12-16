@@ -11,6 +11,7 @@
  *  - rendu : média manquant ou altéré ⇒ refus explicite ; média supprimé ou altéré PENDANT le rendu
  *    ⇒ sans effet (copie vérifiée) ; réimportation ⇒ réparé ; originaux intacts.
  */
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   copyFileSync,
@@ -652,4 +653,162 @@ describe.skipIf(!enabled)('bibliothèque de médias par l’API (étape 7f)', ()
     // Protection inchangée : le son, référencé par le projet, ne peut pas être supprimé.
     expect((await req(inst, 'DELETE', `/api/media-assets/${snd.id}`)).statusCode).toBe(409);
   }, 600_000);
+});
+
+describe.skipIf(!enabled)('bibliothèque : vidéos (PR C2, FFmpeg réel)', () => {
+  let clip: string;
+  beforeAll(() => {
+    fixtures = mkdtempSync(path.join(tmpdir(), 'acs-biblio-videos-'));
+    clip = path.join(fixtures, 'intro.mov');
+    execFileSync(FFMPEG, [
+      ...['-v', 'error', '-nostdin', '-y'],
+      ...['-f', 'lavfi', '-i', 'testsrc=s=640x360:r=30:d=3'],
+      ...['-f', 'lavfi', '-i', 'sine=f=440:d=3'],
+      ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', clip],
+    ]);
+  }, 120_000);
+
+  afterEach(async () => {
+    for (const a of apps.splice(0)) await a.close();
+  });
+
+  interface VideoAsset {
+    id: string;
+    kind: string;
+    status: string;
+    width: number;
+    height: number;
+    durationMs: number;
+    hasAudio: boolean;
+    peaks: number[] | null;
+  }
+
+  it('import en tâche de fond : MP4 normalisé, vignette, forme d’onde ; lecture par morceaux ; doublon ; suppression', async () => {
+    const inst = await setup();
+    const r = await upload(inst, clip, { name: 'Intro.mov' });
+    expect(r.statusCode, r.body).toBe(202);
+    const pending = r.json<{
+      pending: { job: { id: string; type: string }; displayName: string };
+    }>();
+    expect(pending.pending).toMatchObject({
+      job: { type: 'import_video_asset' },
+      displayName: 'Intro.mov',
+    });
+    await inst.services.runner.idle();
+    const job = inst.db
+      .prepare('SELECT status, error_message FROM jobs WHERE id = ?')
+      .get(pending.pending.job.id);
+    expect(job).toMatchObject({ status: 'succeeded' });
+
+    const list = (await req(inst, 'GET', '/api/media-assets?kind=video')).json<{
+      assets: VideoAsset[];
+    }>();
+    expect(list.assets).toHaveLength(1);
+    const v = list.assets[0]!;
+    expect(v).toMatchObject({
+      kind: 'video',
+      status: 'ok',
+      width: 640,
+      height: 360,
+      hasAudio: true,
+    });
+    expect(v.peaks).toHaveLength(120);
+    expect(JSON.stringify(list)).not.toMatch(/assets[\\/][0-9a-f]{2}|incoming|\.mp4/u);
+    // Import d'origine jamais conservé.
+    expect(readdirSync(path.join(inst.storage, 'assets', '.incoming'))).toEqual([]);
+
+    // Vignette (PNG), vidéo complète, puis par morceaux ; plage invalide refusée.
+    const poster = await req(inst, 'GET', `/api/media-assets/${v.id}/preview`);
+    expect(poster.statusCode).toBe(200);
+    expect(poster.headers['content-type']).toBe('image/png');
+    const full = await req(inst, 'GET', `/api/media-assets/${v.id}/file`);
+    expect(full.statusCode).toBe(200);
+    expect(full.headers['content-type']).toBe('video/mp4');
+    expect(full.headers['accept-ranges']).toBe('bytes');
+    const size = full.rawPayload.length;
+    expect(full.rawPayload.subarray(4, 8).toString('latin1')).toBe('ftyp');
+    const part = await req(inst, 'GET', `/api/media-assets/${v.id}/file`, {
+      headers: { range: 'bytes=100-199' },
+    });
+    expect(part.statusCode).toBe(206);
+    expect(part.headers['content-range']).toBe(`bytes 100-199/${size}`);
+    expect(part.rawPayload.equals(full.rawPayload.subarray(100, 200))).toBe(true);
+    const tail = await req(inst, 'GET', `/api/media-assets/${v.id}/file`, {
+      headers: { range: 'bytes=-10' },
+    });
+    expect(tail.rawPayload.equals(full.rawPayload.subarray(size - 10))).toBe(true);
+    const bad = await req(inst, 'GET', `/api/media-assets/${v.id}/file`, {
+      headers: { range: `bytes=${size}-` },
+    });
+    expect(bad.statusCode).toBe(416);
+
+    // Même fichier réimporté : doublon immédiat, aucune nouvelle tâche.
+    const again = await upload(inst, clip, { name: 'copie.mov' });
+    expect(again.statusCode).toBe(200);
+    expect(again.json<AssetBody>()).toMatchObject({ duplicate: true, asset: { id: v.id } });
+
+    // Une vidéo peut être référencée par un document (calque vidéo) ; l'image, non.
+    const doc = {
+      videos: [{ assetId: v.id }],
+      overlays: [],
+      audio: { sfx: [] },
+    } as unknown as Parameters<typeof inst.services.assets.assertReferencable>[0];
+    expect(() => inst.services.assets.assertReferencable(doc)).not.toThrow();
+
+    expect((await req(inst, 'DELETE', `/api/media-assets/${v.id}`)).statusCode).toBe(200);
+    expect(
+      (await req(inst, 'GET', '/api/media-assets?kind=video')).json<{ assets: unknown[] }>().assets,
+    ).toEqual([]);
+    expect(readdirSync(path.join(inst.storage, 'assets', v.id.slice(0, 2)))).toEqual([]);
+  }, 300_000);
+
+  it('intégrité : vidéo altérée ⇒ « missing », jamais servie ; refus explicites (extension trompeuse, trop grosse, trop longue)', async () => {
+    const inst = await setup({ MEDIA_ASSET_MAX_VIDEO_SEC: '2' });
+    // Trop longue (3 s > 2 s) : la tâche échoue avec la raison, rien n'est conservé.
+    const long = await upload(inst, clip, { name: 'longue.mov' });
+    expect(long.statusCode).toBe(202);
+    await inst.services.runner.idle();
+    const failed = inst.db
+      .prepare(`SELECT status, error_message FROM jobs WHERE type = 'import_video_asset'`)
+      .get() as { status: string; error_message: string };
+    expect(failed.status).toBe('failed');
+    expect(failed.error_message).toMatch(/trop longue/u);
+    expect(
+      (await req(inst, 'GET', '/api/media-assets?kind=video')).json<{ assets: unknown[] }>().assets,
+    ).toEqual([]);
+    expect(readdirSync(path.join(inst.storage, 'assets', '.incoming'))).toEqual([]);
+
+    // Extension trompeuse (MOV déclaré WebM) : refus à la réception, aucune tâche.
+    const lying = await upload(inst, clip, { name: 'faux.webm' });
+    expect(lying.statusCode).toBe(422);
+    expect(lying.json<AssetBody>().error?.details?.reason).toBe('extension_mismatch');
+
+    // Taille annoncée au-delà du plafond vidéo : refus avant toute écriture.
+    const small = await setup({ MEDIA_ASSET_MAX_VIDEO_MB: '1' });
+    const big = Buffer.alloc(2 * 1024 * 1024);
+    const tooBig = await req(small, 'POST', '/api/media-assets?name=gros.mp4&rights=own', {
+      headers: { 'content-type': 'application/octet-stream' },
+      payload: big,
+    });
+    expect(tooBig.json<AssetBody>().error?.details?.reason).toBe('too_large');
+
+    // Vidéo valide, puis altérée sur le disque : signalée, jamais servie.
+    const ok = await setup();
+    await upload(ok, clip, { name: 'Intro.mov' });
+    await ok.services.runner.idle();
+    const [v] = (await req(ok, 'GET', '/api/media-assets?kind=video')).json<{
+      assets: VideoAsset[];
+    }>().assets;
+    const file = path.join(ok.storage, 'assets', v!.id.slice(0, 2), `${v!.id}.mp4`);
+    const bytes = readFileSync(file);
+    bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 0xff;
+    writeFileSync(file, bytes);
+    const after = (await req(ok, 'GET', '/api/media-assets?kind=video')).json<{
+      assets: VideoAsset[];
+    }>().assets;
+    expect(after[0]!.status).toBe('missing');
+    const refused = await req(ok, 'GET', `/api/media-assets/${v!.id}/file`);
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json<AssetBody>().error?.code).toBe('ASSET_MISSING');
+  }, 300_000);
 });

@@ -145,7 +145,14 @@ vidéos (C2).
 
   Nouvelles opérations, inverses, empreintes et tests de propriétés.
 
-- **C2** : bibliothèque — vidéos (proxy et forme d'onde). Une **nouvelle** migration.
+- **C2** : bibliothèque — vidéos. **Réalisée** : import de MP4, MOV, M4V, WebM, MKV (signature
+  vérifiée, extension cohérente, démultiplexeur imposé), réception en flux avec progression,
+  ré-encodage en tâche de fond (`import_video_asset`) en MP4 H.264 ≤ 1080p, ≤ 60 i/s, son AAC ;
+  vignette, forme d'onde si la vidéo a du son ; lecture par morceaux (`Range`) après
+  vérification de l'empreinte en flux. Limites `MEDIA_ASSET_MAX_VIDEO_MB` (2 Go) et
+  `MEDIA_ASSET_MAX_VIDEO_SEC` (10 min). Migration 19 (table `media_assets` reconstruite avec le
+  type `video` et `has_audio`). Une vidéo peut désormais être référencée par un calque vidéo ;
+  son rendu reste refusé jusqu'à la C3.
 - **C3** : rendu FFmpeg (`xfade`, `eq`, `colortemperature`, `setpts`/`atempo`, mixage) et parité aperçu/export (image exacte).
 - **C4** : lecteur (plusieurs vidéos décodées, transitions), puis onglets Transitions et Filtres et pistes multiples dans la timeline.
 

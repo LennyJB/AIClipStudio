@@ -36,7 +36,8 @@ export type JobType =
   | 'analyze_style_reference'
   | 'export_raw_clip'
   | 'measure_track_speech'
-  | 'install_vision_model';
+  | 'install_vision_model'
+  | 'import_video_asset';
 
 /**
  * File d'exécution :

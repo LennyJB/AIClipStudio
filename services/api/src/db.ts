@@ -1250,6 +1250,67 @@ export const MIGRATIONS: readonly Migration[] = [
       BEGIN SELECT RAISE(ABORT, 'analysis_runs : la construction des fenêtres ne s’efface pas'); END;
     `,
   },
+  {
+    version: 19,
+    name: 'media_assets_video',
+    sql: `
+      -- Bibliothèque : VIDÉOS importées (PR C2). Les contraintes CHECK d'une table SQLite ne se
+      -- modifient pas : table reconstruite à l'identique, avec le type « video » (MP4 normalisé,
+      -- vignette obligatoire, forme d'onde si et seulement si la vidéo a du son) et la colonne
+      -- has_audio (vidéos uniquement). Les lignes existantes sont recopiées sans changement.
+      CREATE TABLE media_assets_v19 (
+        id                TEXT PRIMARY KEY CHECK (length(id) = 64 AND id NOT GLOB '*[^0-9a-f]*'),
+        kind              TEXT NOT NULL CHECK (kind IN ('image','audio','video')),
+        source_format     TEXT NOT NULL CHECK (source_format IN
+                            ('png','jpeg','webp','gif','wav','mp3','ogg','flac','m4a',
+                             'mp4','mov','webm','mkv')),
+        format            TEXT NOT NULL CHECK (format IN ('png','wav','mp4')),
+        rel_path          TEXT NOT NULL UNIQUE CHECK (rel_path GLOB 'assets/*' AND rel_path NOT LIKE '%..%'),
+        preview_rel_path  TEXT CHECK (preview_rel_path IS NULL
+                            OR (preview_rel_path GLOB 'assets/*' AND preview_rel_path NOT LIKE '%..%')),
+        file_sha256       TEXT NOT NULL CHECK (length(file_sha256) = 64),
+        size_bytes        INTEGER NOT NULL CHECK (size_bytes > 0),
+        preview_sha256    TEXT CHECK (preview_sha256 IS NULL OR length(preview_sha256) = 64),
+        width             INTEGER CHECK (width IS NULL OR width > 0),
+        height            INTEGER CHECK (height IS NULL OR height > 0),
+        duration_ms       INTEGER CHECK (duration_ms IS NULL OR duration_ms > 0),
+        peaks_json        TEXT CHECK (peaks_json IS NULL OR json_valid(peaks_json)),
+        display_name      TEXT NOT NULL CHECK (length(display_name) BETWEEN 1 AND 120),
+        rights            TEXT NOT NULL CHECK (rights IN ('own','licensed','public_domain')),
+        rights_note       TEXT CHECK (rights_note IS NULL OR length(rights_note) <= 300),
+        normalizer_version INTEGER NOT NULL CHECK (normalizer_version >= 1),
+        created_at        TEXT NOT NULL DEFAULT (${NOW}),
+        has_audio         INTEGER CHECK (has_audio IS NULL OR has_audio IN (0, 1)),
+        CHECK ((kind = 'image') = (format = 'png')),
+        CHECK ((kind = 'video') = (format = 'mp4')),
+        CHECK (kind <> 'image' OR (width IS NOT NULL AND height IS NOT NULL
+                                   AND duration_ms IS NULL AND preview_rel_path IS NOT NULL
+                                   AND preview_sha256 IS NOT NULL)),
+        CHECK ((preview_rel_path IS NULL) = (preview_sha256 IS NULL)),
+        CHECK (kind <> 'audio' OR (duration_ms IS NOT NULL AND width IS NULL AND height IS NULL
+                                   AND peaks_json IS NOT NULL)),
+        CHECK (kind <> 'video' OR (width IS NOT NULL AND height IS NOT NULL
+                                   AND duration_ms IS NOT NULL AND preview_rel_path IS NOT NULL
+                                   AND has_audio IS NOT NULL
+                                   AND (has_audio = 1) = (peaks_json IS NOT NULL))),
+        CHECK ((kind = 'video') = (has_audio IS NOT NULL))
+      );
+      INSERT INTO media_assets_v19 (id, kind, source_format, format, rel_path, preview_rel_path,
+        file_sha256, size_bytes, preview_sha256, width, height, duration_ms, peaks_json,
+        display_name, rights, rights_note, normalizer_version, created_at, has_audio)
+      SELECT id, kind, source_format, format, rel_path, preview_rel_path,
+        file_sha256, size_bytes, preview_sha256, width, height, duration_ms, peaks_json,
+        display_name, rights, rights_note, normalizer_version, created_at, NULL
+      FROM media_assets;
+      DROP TABLE media_assets;
+      ALTER TABLE media_assets_v19 RENAME TO media_assets;
+      CREATE INDEX media_assets_kind ON media_assets(kind, created_at);
+      CREATE TRIGGER media_assets_identity_frozen BEFORE UPDATE OF
+        id, kind, source_format, format, rel_path, preview_rel_path, preview_sha256, file_sha256,
+        size_bytes, width, height, duration_ms, has_audio ON media_assets
+      BEGIN SELECT RAISE(ABORT, 'media_assets : fichier d’un média immuable'); END;
+    `,
+  },
 ];
 
 export function openDatabase(

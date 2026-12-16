@@ -43,6 +43,9 @@ function fakeApi(assets: AssetDto[], over: Partial<LibraryApi> = {}): LibraryApi
     list: vi.fn(() => Promise.resolve({ assets })),
     upload: vi.fn(() => Promise.resolve({ asset: assets[0]!, duplicate: false })),
     remove: vi.fn(() => Promise.resolve({ deleted: true as const })),
+    job: vi.fn(() =>
+      Promise.resolve({ job: { id: 'j', status: 'succeeded', progress: 1, error: null } }),
+    ),
     fileUrl: (id: string) => `/f/${id}`,
     previewUrl: (id: string) => `/p/${id}`,
     ...over,
@@ -75,11 +78,92 @@ describe('panneau de la bibliothèque', () => {
         'Import refusé : Image animée refusée',
       ),
     );
-    expect(api.upload).toHaveBeenCalledWith(file, {
-      name: 'anim.gif',
-      rights: 'licensed',
-      rightsNote: '',
+    expect(api.upload).toHaveBeenCalledWith(
+      file,
+      { name: 'anim.gif', rights: 'licensed', rightsNote: '' },
+      expect.any(Function),
+    );
+  });
+
+  it('vidéo : envoi, préparation suivie jusqu’au bout, puis lecteur avec vignette', async () => {
+    const VID = 'c'.repeat(64);
+    const video = asset({
+      id: VID,
+      kind: 'video',
+      sourceFormat: 'mov',
+      displayName: 'intro.mov',
+      width: 1920,
+      height: 1080,
+      durationMs: 75_000,
+      hasAudio: false,
     });
+    let status = 'running';
+    let listed: AssetDto[] = [];
+    const api = fakeApi([], {
+      list: vi.fn(() => Promise.resolve({ assets: listed })),
+      upload: vi.fn((_f, _o, onProgress?: (p: { loaded: number; total: number }) => void) => {
+        onProgress?.({ loaded: 50, total: 100 });
+        return Promise.resolve({
+          pending: {
+            job: { id: 'job-v', status: 'queued', progress: 0 },
+            displayName: 'intro.mov',
+          },
+        });
+      }),
+      job: vi.fn(() =>
+        Promise.resolve({ job: { id: 'job-v', status, progress: 0.4, error: null } }),
+      ),
+    });
+    render(<LibraryPanel api={api} pollMs={10} />);
+    await screen.findByText('Aucun média pour l’instant.');
+    const file = new File([new Uint8Array([0, 0, 0, 24])], 'intro.mov', {
+      type: 'video/quicktime',
+    });
+    fireEvent.change(screen.getByTestId('library-file'), { target: { files: [file] } });
+    fireEvent.change(screen.getByTestId('library-rights'), { target: { value: 'own' } });
+    fireEvent.click(screen.getByTestId('library-import'));
+    await waitFor(() =>
+      expect(screen.getByTestId('library-preparing').textContent).toContain('40 %'),
+    );
+    listed = [video];
+    status = 'succeeded';
+    await waitFor(() =>
+      expect(screen.getByTestId('library-message').textContent).toContain('« intro.mov » importée'),
+    );
+    const player = (await screen.findByTestId('library-video')) as HTMLVideoElement;
+    expect(player.getAttribute('src')).toBe(`/f/${VID}`);
+    expect(player.getAttribute('poster')).toBe(`/p/${VID}`);
+    expect(screen.getByTestId('library-item').textContent).toContain('1 min 15');
+    expect(screen.getByTestId('library-item').textContent).toContain('sans son');
+  });
+
+  it('vidéo refusée pendant la préparation : raison affichée', async () => {
+    const api = fakeApi([], {
+      upload: vi.fn(() =>
+        Promise.resolve({
+          pending: { job: { id: 'job-v', status: 'queued', progress: 0 }, displayName: 'long.mp4' },
+        }),
+      ),
+      job: vi.fn(() =>
+        Promise.resolve({
+          job: {
+            id: 'job-v',
+            status: 'failed',
+            progress: 0,
+            error: { message: 'Vidéo trop longue (900 s, 600 s au plus)' },
+          },
+        }),
+      ),
+    });
+    render(<LibraryPanel api={api} pollMs={10} />);
+    await screen.findByText('Aucun média pour l’instant.');
+    const file = new File([new Uint8Array([1])], 'long.mp4', { type: 'video/mp4' });
+    fireEvent.change(screen.getByTestId('library-file'), { target: { files: [file] } });
+    fireEvent.change(screen.getByTestId('library-rights'), { target: { value: 'own' } });
+    fireEvent.click(screen.getByTestId('library-import'));
+    await waitFor(() =>
+      expect(screen.getByTestId('library-message').textContent).toContain('trop longue'),
+    );
   });
 
   it('liste : aperçu, métadonnées, fichier manquant signalé ; suppression d’un média utilisé : refus du serveur affiché', async () => {

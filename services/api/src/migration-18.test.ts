@@ -49,7 +49,7 @@ describe('migration 18 : construction des fenêtres persistée (zéro fenêtre �
     seedWindow(db, 'budget-windows');
     seedRun(db, 'interrupted-triage', 'interrupted', 'triage');
     seedRun(db, 'interrupted-deep', 'interrupted', 'deep');
-    expect(migrate(db, MIGRATIONS)).toEqual([18]);
+    expect(migrate(db, MIGRATIONS.slice(0, 18))).toEqual([18]);
 
     expect(builtAt(db, 'completed-zero')).not.toBeNull();
     expect(builtAt(db, 'budget-triage')).toBeNull();

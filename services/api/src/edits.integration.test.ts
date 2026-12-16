@@ -441,7 +441,7 @@ describe.skipIf(!enabled)('Journal d’édition (API, étape 7b)', () => {
         {
           type: 'setEntity',
           collection: 'overlay',
-          entity: { ...overlay, assetId: asset.asset.id },
+          entity: { ...overlay, assetId: 'asset' in asset ? asset.asset.id : '' },
         },
       ],
     });

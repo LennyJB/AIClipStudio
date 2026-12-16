@@ -58,7 +58,7 @@ export function LibraryPage() {
     <div className="page page-embedded">
       <PageHeader
         title="Bibliothèque"
-        description="Images, mèmes et effets sonores utilisables dans l’éditeur, avec leurs droits d’usage."
+        description="Images, mèmes, effets sonores et vidéos utilisables dans l’éditeur, avec leurs droits d’usage."
       />
       <LibraryPanel />
     </div>

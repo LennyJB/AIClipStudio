@@ -18,6 +18,11 @@
  *    remplacé en silence ; un rendu qui en dépend est refusé. Réimporter le même fichier le répare.
  *  - Rendu : chaque média utilisé est revérifié (empreinte) et COPIÉ dans le dossier de travail
  *    du rendu : sa suppression ou son altération pendant le rendu est sans effet.
+ *  - VIDÉOS (PR C2) : même réception en flux (plafond propre), signature et extension vérifiées
+ *    à la réception, puis ré-encodage en TÂCHE DE FOND (`import_video_asset`, avec progression)
+ *    en MP4 standard + vignette + forme d'onde ; la ligne n'existe qu'une fois tout vérifié. Les
+ *    empreintes des vidéos sont calculées et revérifiées EN FLUX ; le fichier est servi par
+ *    morceaux (en-tête Range) après vérification.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
@@ -29,14 +34,21 @@ import { z } from 'zod';
 import {
   ASSET_NORMALIZER_VERSION,
   checkExtension,
+  checkVideoExtension,
   importAsset,
+  importVideoAsset,
+  isVideoFileName,
   reject,
   sha256File,
   sniffAssetFormat,
+  sniffVideoFormat,
+  VIDEO_NORMALIZER_VERSION,
 } from '@acs/media';
 import { AppError } from '@acs/shared';
 import type { ClipProjectV2 } from '@acs/timeline';
 import type { AppContext } from '../context';
+import type { JobHandler, JobHandlerContext, JobRunner } from '../jobs/runner';
+import type { JobDto } from '../recordings/repository';
 import { openServableFile, type OpenedFile } from '../review/servable-file';
 import { parse } from '../routes/validation';
 import { toAbs } from '../storage/paths';
@@ -64,11 +76,13 @@ export const ImportQuerySchema = z
 
 const AssetIdSchema = z.string().regex(/^[0-9a-f]{64}$/u, 'identifiant de média invalide');
 
+export type AssetKind = 'image' | 'audio' | 'video';
+
 interface AssetRow {
   id: string;
-  kind: 'image' | 'audio';
+  kind: AssetKind;
   source_format: string;
-  format: 'png' | 'wav';
+  format: 'png' | 'wav' | 'mp4';
   rel_path: string;
   preview_rel_path: string | null;
   preview_sha256: string | null;
@@ -82,12 +96,14 @@ interface AssetRow {
   rights: AssetRights;
   rights_note: string | null;
   created_at: string;
+  /** Vidéos : 1 si elle a du son, 0 sinon ; null pour les autres médias. */
+  has_audio: number | null;
 }
 
 /** Vue publique d'un média : AUCUN chemin. */
 export interface AssetDto {
   id: string;
-  kind: 'image' | 'audio';
+  kind: AssetKind;
   sourceFormat: string;
   displayName: string;
   sizeBytes: number;
@@ -100,7 +116,23 @@ export interface AssetDto {
   createdAt: string;
   /** `missing` : fichier absent ou altéré sur le disque (réimporter le même fichier le répare). */
   status: 'ok' | 'missing';
+  /** Vidéo : a-t-elle du son ? (null : image ou son). */
+  hasAudio: boolean | null;
 }
+
+/** Résultat d'un import : média prêt, ou vidéo en cours de préparation (tâche de fond). */
+export type ImportResult =
+  { asset: AssetDto; duplicate: boolean } | { pending: { job: JobDto; displayName: string } };
+
+const VideoJobParams = z
+  .object({
+    id: z.string().regex(/^[0-9a-f]{64}$/u),
+    work: z.string().regex(/^[0-9a-f-]{36}$/u),
+    name: z.string().min(1).max(200),
+    rights: z.enum(ASSET_RIGHTS),
+    rightsNote: z.string().max(300).nullable(),
+  })
+  .strict();
 
 export interface AssetUsage {
   /** Projets qui référencent le média (version, point de contrôle ou journal). */
@@ -142,7 +174,10 @@ export class AssetService {
   private readonly dir: string;
   private readonly incoming: string;
 
-  constructor(private readonly ctx: AppContext) {
+  constructor(
+    private readonly ctx: AppContext,
+    private readonly runnerRef: (() => JobRunner) | null = null,
+  ) {
     this.dir = ctx.config.paths.assets;
     this.incoming = path.join(this.dir, '.incoming');
   }
@@ -176,7 +211,9 @@ export class AssetService {
       if (!st.isFile()) return false;
       const key = `${st.size}:${st.mtimeMs}:${st.ctimeMs}:${st.ino}:${expectedSha}`;
       if (this.verified.get(abs) === key) return true;
-      const ok = (await this.readVerified(rel, expectedSha)) !== null;
+      const ok = rel.endsWith('.mp4')
+        ? await this.streamVerified(rel, expectedSha)
+        : (await this.readVerified(rel, expectedSha)) !== null;
       if (ok) this.verified.set(abs, key);
       else this.verified.delete(abs);
       return ok;
@@ -212,6 +249,25 @@ export class AssetService {
     }
   }
 
+  /** Vidéo : empreinte recalculée EN FLUX (jamais le fichier entier en mémoire). */
+  private async streamVerified(rel: string, expectedSha: string): Promise<boolean> {
+    let file: OpenedFile;
+    try {
+      file = await openServableFile(toAbs(this.ctx.config.paths.storage, rel), this.dir, '.mp4');
+    } catch {
+      return false;
+    }
+    try {
+      const h = createHash('sha256');
+      await pipeline(file.handle.createReadStream({ autoClose: false }), h);
+      return h.digest('hex') === expectedSha;
+    } catch {
+      return false;
+    } finally {
+      await file.handle.close();
+    }
+  }
+
   /** Média intact : fichier normalisé ET aperçu (image) conformes à leurs empreintes. */
   private async present(r: AssetRow): Promise<boolean> {
     if (!(await this.fileMatches(r.rel_path, r.file_sha256))) return false;
@@ -237,10 +293,11 @@ export class AssetService {
       rightsNote: r.rights_note,
       createdAt: r.created_at,
       status: (await this.present(r)) ? 'ok' : 'missing',
+      hasAudio: r.has_audio === null ? null : r.has_audio === 1,
     };
   }
 
-  async list(kind?: 'image' | 'audio'): Promise<AssetDto[]> {
+  async list(kind?: AssetKind): Promise<AssetDto[]> {
     const rows = (
       kind
         ? this.ctx.db
@@ -300,8 +357,11 @@ export class AssetService {
     variant: 'file' | 'preview',
   ): Promise<{ body: Buffer; contentType: string }> {
     const r = this.rowOrThrow(id);
-    if (variant === 'preview' && (r.kind !== 'image' || !r.preview_rel_path || !r.preview_sha256)) {
+    if (variant === 'preview' && (r.kind === 'audio' || !r.preview_rel_path || !r.preview_sha256)) {
       throw new AppError('NOT_FOUND', 'Aucun aperçu image pour ce média');
+    }
+    if (variant === 'file' && r.kind === 'video') {
+      throw new AppError('VALIDATION_FAILED', 'Vidéo : lecture par morceaux (openVideo)');
     }
     const body =
       variant === 'preview'
@@ -320,7 +380,31 @@ export class AssetService {
         { details: { assetIds: [r.id] } },
       );
     }
-    return { body, contentType: r.kind === 'image' ? 'image/png' : 'audio/wav' };
+    return {
+      body,
+      contentType: variant === 'preview' || r.kind === 'image' ? 'image/png' : 'audio/wav',
+    };
+  }
+
+  /**
+   * Vidéo normalisée à servir par morceaux : VÉRIFIÉE (empreinte, en flux ; mémorisée tant que le
+   * fichier ne change pas sur le disque) puis ouverte par `openServableFile`. L'appelant lit la
+   * plage demandée sur ce descripteur et le ferme.
+   */
+  async openVideo(id: string): Promise<OpenedFile> {
+    const r = this.rowOrThrow(id);
+    if (r.kind !== 'video') throw new AppError('NOT_FOUND', 'Ce média n’est pas une vidéo');
+    if (!(await this.fileMatches(r.rel_path, r.file_sha256))) {
+      this.ctx.log.warn({ assetId: r.id }, 'Vidéo de la bibliothèque manquante ou altérée');
+      throw new AppError(
+        'ASSET_MISSING',
+        'Fichier de la vidéo manquant ou altéré : réimportez-la',
+        {
+          details: { assetIds: [r.id] },
+        },
+      );
+    }
+    return openServableFile(toAbs(this.ctx.config.paths.storage, r.rel_path), this.dir, '.mp4');
   }
 
   /* ------------------------------- Import ------------------------------- */
@@ -334,19 +418,25 @@ export class AssetService {
     query: unknown,
     signal?: AbortSignal,
     declaredBytes?: number,
-  ): Promise<{ asset: AssetDto; duplicate: boolean }> {
+  ): Promise<ImportResult> {
     const q = parse(ImportQuerySchema, query);
     const limits = this.ctx.config.assets;
-    if (declaredBytes !== undefined && declaredBytes > limits.maxBytes) {
+    // Vidéo (choisie par l'extension déclarée, revérifiée par la signature) : plafond propre.
+    const video = isVideoFileName(q.name);
+    const maxBytes = video ? limits.video.maxBytes : limits.maxBytes;
+    if (declaredBytes !== undefined && declaredBytes > maxBytes) {
       // Taille annoncée excessive : refus avant toute écriture.
       stream.resume();
       throw reject(
         'too_large',
-        `Fichier trop volumineux (${Math.floor(limits.maxBytes / 1024 / 1024)} Mo au plus)`,
+        `Fichier trop volumineux (${Math.floor(maxBytes / 1024 / 1024)} Mo au plus)`,
       );
     }
-    const work = path.join(this.incoming, randomUUID());
+    const workId = randomUUID();
+    const work = path.join(this.incoming, workId);
     await mkdir(work, { recursive: true });
+    // Vidéo confiée à une tâche de fond : son dossier de travail lui appartient.
+    let handedOver = false;
     try {
       const upload = path.join(work, 'upload.bin');
       const hash = createHash('sha256');
@@ -357,7 +447,7 @@ export class AssetService {
           size += chunk.length;
           // Taille bornée PENDANT la réception : au-delà, plus rien n'est écrit ; le reste du
           // corps est lu et jeté (la réponse de refus peut ainsi être envoyée proprement).
-          if (size > limits.maxBytes) tooLarge = true;
+          if (size > maxBytes) tooLarge = true;
           if (tooLarge) {
             cb();
             return;
@@ -374,7 +464,7 @@ export class AssetService {
       if (tooLarge) {
         throw reject(
           'too_large',
-          `Fichier trop volumineux (${Math.floor(limits.maxBytes / 1024 / 1024)} Mo au plus)`,
+          `Fichier trop volumineux (${Math.floor(maxBytes / 1024 / 1024)} Mo au plus)`,
         );
       }
       if (size === 0) throw reject('empty', 'Fichier vide');
@@ -387,6 +477,31 @@ export class AssetService {
         await fh.read(head, 0, 64, 0);
       } finally {
         await fh.close();
+      }
+      if (video) {
+        const vf = sniffVideoFormat(head);
+        if (!vf) throw reject('format', 'Format vidéo non reconnu (MP4, MOV, M4V, WebM, MKV)');
+        checkVideoExtension(q.name, vf);
+        const existingVideo = this.row(id);
+        if (existingVideo && (await this.present(existingVideo))) {
+          return { asset: await this.dto(existingVideo), duplicate: true };
+        }
+        if (!this.runnerRef) throw new AppError('INTERNAL', 'File des traitements indisponible');
+        const { job } = this.runnerRef().enqueue({
+          type: 'import_video_asset',
+          lane: 'heavy',
+          targetKey: `import_video_asset:${id}`,
+          recordingId: null,
+          params: {
+            id,
+            work: workId,
+            name: q.name.slice(0, 120),
+            rights: q.rights,
+            rightsNote: q.rightsNote || null,
+          },
+        });
+        handedOver = true;
+        return { pending: { job, displayName: q.name.slice(0, 120) } };
       }
       const format = sniffAssetFormat(head);
       if (!format) {
@@ -465,6 +580,83 @@ export class AssetService {
       return { asset: await this.dto(this.row(id)!), duplicate: false };
     } finally {
       // L'import d'origine n'est JAMAIS conservé : seul le fichier normalisé l'est.
+      if (!handedOver) await rm(work, { recursive: true, force: true });
+    }
+  }
+
+  handlers(): { import_video_asset: JobHandler } {
+    return { import_video_asset: (job, hctx) => this.runVideoImport(job, hctx) };
+  }
+
+  /** Tâche de fond : ré-encodage, vignette, forme d'onde, puis ligne en base. */
+  private async runVideoImport(job: JobDto, { signal, reportProgress }: JobHandlerContext) {
+    const p = VideoJobParams.parse(job.params);
+    const work = path.join(this.incoming, p.work);
+    try {
+      const upload = path.join(work, 'upload.bin');
+      const existing = this.row(p.id);
+      if (existing && (await this.present(existing))) return { assetId: p.id, duplicate: true };
+      const n = await importVideoAsset({
+        ffmpeg: this.ctx.config.tools.ffmpeg,
+        ffprobe: this.ctx.config.tools.ffprobe,
+        input: upload,
+        declaredName: p.name,
+        workDir: path.join(work, 'out'),
+        limits: this.ctx.config.assets.video,
+        signal,
+        onProgress: (x) => reportProgress(Math.min(0.95, x * 0.95)),
+      });
+      const shard = p.id.slice(0, 2);
+      const relPath = `assets/${shard}/${p.id}.mp4`;
+      const relPreview = `assets/${shard}/${p.id}.preview.png`;
+      const previewSha = await sha256File(n.poster);
+      await mkdir(path.join(this.dir, shard), { recursive: true });
+      await rename(n.poster, toAbs(this.ctx.config.paths.storage, relPreview));
+      await rename(n.file, toAbs(this.ctx.config.paths.storage, relPath));
+      if (existing) {
+        // Ligne existante, fichier manquant ou altéré : réparé seulement s'il est identique.
+        if (existing.file_sha256 !== n.fileSha256 || existing.preview_sha256 !== previewSha) {
+          throw new AppError(
+            'ASSET_MISSING',
+            'La vidéo réimportée ne reproduit pas le média enregistré (version de FFmpeg différente ?)',
+            { details: { assetIds: [p.id] } },
+          );
+        }
+        this.ctx.log.info({ assetId: p.id }, 'Vidéo réparée par réimportation');
+        return { assetId: p.id, duplicate: true };
+      }
+      this.ctx.db
+        .prepare(
+          `INSERT INTO media_assets (id, kind, source_format, format, rel_path, preview_rel_path,
+             preview_sha256, file_sha256, size_bytes, width, height, duration_ms, peaks_json,
+             display_name, rights, rights_note, normalizer_version, has_audio)
+           VALUES (?, 'video', ?, 'mp4', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO NOTHING`,
+        )
+        .run(
+          p.id,
+          n.sourceFormat,
+          relPath,
+          relPreview,
+          previewSha,
+          n.fileSha256,
+          n.sizeBytes,
+          n.width,
+          n.height,
+          n.durationMs,
+          n.peaks ? JSON.stringify(n.peaks) : null,
+          p.name,
+          p.rights,
+          p.rightsNote,
+          VIDEO_NORMALIZER_VERSION,
+          n.hasAudio ? 1 : 0,
+        );
+      this.ctx.log.info(
+        { assetId: p.id, durationMs: n.durationMs, hasAudio: n.hasAudio },
+        'Vidéo importée dans la bibliothèque',
+      );
+      return { assetId: p.id, duplicate: false };
+    } finally {
       await rm(work, { recursive: true, force: true });
     }
   }
@@ -597,8 +789,11 @@ export class AssetService {
     > = {};
     for (const id of [...refs.image, ...refs.audio]) {
       const r = this.row(id);
-      // Seul le fichier normalisé sert au rendu (l'aperçu n'y est pas utilisé).
-      if (!r || !(await this.fileMatches(r.rel_path, r.file_sha256))) continue;
+      // Seul le fichier normalisé sert au rendu (l'aperçu n'y est pas utilisé). Les vidéos ne
+      // sont pas encore rendues (PR C3) : elles n'entrent jamais ici (images et sons seulement).
+      if (!r || r.kind === 'video' || !(await this.fileMatches(r.rel_path, r.file_sha256))) {
+        continue;
+      }
       out[id] = {
         kind: r.kind,
         file: `asset-${id}.${r.format}`,

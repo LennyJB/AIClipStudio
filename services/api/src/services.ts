@@ -88,7 +88,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
   const review = new ReviewService(ctx, transcriptions, derivatives);
   const exportAudio = new ExportAudioService(ctx);
   const clips = new ClipProjectService(ctx, review, analysis, exportAudio);
-  const assets = new AssetService(ctx);
+  const assets = new AssetService(ctx, () => runner);
   const speech = new TrackSpeechService(ctx, () => runner);
   const rawExports = new RawExportService(ctx, () => runner, clips.guard, exportAudio);
   clips.edits.assetGuard = (d) => assets.assertReferencable(d);
@@ -120,6 +120,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
       ...rawExports.handlers(),
       ...speech.handlers(),
       ...vision.handlers(),
+      ...assets.handlers(),
     },
     {
       onSucceeded: async () => {

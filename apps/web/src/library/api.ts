@@ -1,16 +1,19 @@
 /**
- * Bibliothèque de médias (étape 7, PR 7f) : images fixes et effets sonores importés par le
- * créateur. Toute validation est faite par le SERVEUR (signature, structure, ré-encodage) ;
+ * Bibliothèque de médias (étape 7, PR 7f ; vidéos : PR C2) : images fixes, effets sonores et
+ * vidéos importés par le créateur. Toute validation est faite par le SERVEUR (signature, structure, ré-encodage) ;
  * l'interface ne fait qu'envoyer les octets et afficher le résultat. Aucun chemin n'est jamais
  * reçu ni envoyé : un média est désigné par son identifiant (empreinte).
  */
 import { ApiError, getJson } from '../api';
+import { uploadFile, type UploadProgress } from '../style/upload';
 
 export type AssetRights = 'own' | 'licensed' | 'public_domain';
 
+export type AssetKind = 'image' | 'audio' | 'video';
+
 export interface AssetDto {
   id: string;
-  kind: 'image' | 'audio';
+  kind: AssetKind;
   sourceFormat: string;
   displayName: string;
   sizeBytes: number;
@@ -22,7 +25,17 @@ export interface AssetDto {
   rightsNote: string | null;
   createdAt: string;
   status: 'ok' | 'missing';
+  /** Vidéo : a-t-elle du son ? (null : image ou son). */
+  hasAudio?: boolean | null;
 }
+
+/** Vidéo en préparation (conversion en MP4 standard par le serveur, tâche de fond). */
+export interface PendingImport {
+  job: { id: string; status: string; progress: number };
+  displayName: string;
+}
+
+export type UploadResult = { asset: AssetDto; duplicate: boolean } | { pending: PendingImport };
 
 export const RIGHTS_LABELS: Record<AssetRights, string> = {
   own: 'Création personnelle',
@@ -32,7 +45,10 @@ export const RIGHTS_LABELS: Record<AssetRights, string> = {
 
 /** Types proposés par le sélecteur de fichiers (le serveur revérifie le CONTENU). */
 export const ACCEPT =
-  'image/png,image/jpeg,image/webp,image/gif,audio/wav,audio/mpeg,audio/ogg,audio/flac,audio/mp4,.png,.jpg,.jpeg,.webp,.gif,.wav,.mp3,.ogg,.oga,.opus,.flac,.m4a,.aac';
+  'image/png,image/jpeg,image/webp,image/gif,audio/wav,audio/mpeg,audio/ogg,audio/flac,audio/mp4,video/mp4,video/quicktime,video/webm,video/x-matroska,.png,.jpg,.jpeg,.webp,.gif,.wav,.mp3,.ogg,.oga,.opus,.flac,.m4a,.aac,.mp4,.m4v,.mov,.webm,.mkv';
+
+/** Extensions des vidéos (conversion en tâche de fond côté serveur). */
+export const isVideoName = (name: string) => /\.(mp4|m4v|mov|webm|mkv)$/iu.test(name);
 
 /** Canal entre onglets : une bibliothèque modifiée ailleurs est relue. */
 export const LIBRARY_CHANNEL = 'acs-library';
@@ -49,21 +65,28 @@ export function notifyLibraryChanged() {
 }
 
 export const libraryApi = {
-  list: (kind?: 'image' | 'audio') =>
+  list: (kind?: AssetKind) =>
     getJson<{ assets: AssetDto[] }>(`/api/media-assets${kind ? `?kind=${kind}` : ''}`),
-  /** Envoie les octets du fichier tels quels (`application/octet-stream`). */
+  /**
+   * Envoie les octets du fichier tels quels (`application/octet-stream`), avec la progression de
+   * l'envoi (vidéos de plusieurs centaines de Mo). Une vidéo revient « en préparation ».
+   */
   upload: async (
     file: Blob,
     o: { name: string; rights: AssetRights; rightsNote?: string },
-  ): Promise<{ asset: AssetDto; duplicate: boolean }> => {
+    onProgress?: (p: UploadProgress) => void,
+  ): Promise<UploadResult> => {
     const q = new URLSearchParams({ name: o.name, rights: o.rights });
     if (o.rightsNote?.trim()) q.set('rightsNote', o.rightsNote.trim());
-    return getJson(`/api/media-assets?${q.toString()}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/octet-stream' },
-      body: file,
+    return uploadFile<UploadResult>(`/api/media-assets?${q.toString()}`, file, {
+      ...(onProgress ? { onProgress } : {}),
     });
   },
+  /** État d'une préparation de vidéo. */
+  job: (id: string) =>
+    getJson<{
+      job: { id: string; status: string; progress: number; error: { message: string } | null };
+    }>(`/api/jobs/${encodeURIComponent(id)}`),
   remove: (id: string) =>
     getJson<{ deleted: true }>(`/api/media-assets/${encodeURIComponent(id)}`, {
       method: 'DELETE',
