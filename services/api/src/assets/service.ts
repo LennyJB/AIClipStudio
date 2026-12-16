@@ -40,6 +40,7 @@ import {
   isVideoFileName,
   reject,
   sha256File,
+  sha256Stream,
   sniffAssetFormat,
   sniffVideoFormat,
   VIDEO_NORMALIZER_VERSION,
@@ -163,9 +164,14 @@ export function referencedAssets(d: ClipProjectV2): {
 export function renderAssets(
   d: ClipProjectV2,
   o: { audio?: boolean } = {},
-): { image: string[]; audio: string[] } {
+): { image: string[]; audio: string[]; video: string[] } {
   const r = referencedAssets(d);
-  return { image: r.image, audio: d.audio.silent || o.audio === false ? [] : r.audio };
+  // Vidéos en calques : toujours (leur image est rendue, même sans son).
+  return {
+    image: r.image,
+    audio: d.audio.silent || o.audio === false ? [] : r.audio,
+    video: r.video,
+  };
 }
 
 const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
@@ -734,7 +740,7 @@ export class AssetService {
     o: { audio?: boolean } = {},
   ): Promise<Record<string, string>> {
     const refs = renderAssets(d, o);
-    const ids = [...refs.image, ...refs.audio];
+    const ids = [...refs.image, ...refs.audio, ...refs.video];
     const out: Record<string, string> = {};
     const missing: string[] = [];
     for (const id of ids) {
@@ -747,8 +753,15 @@ export class AssetService {
       const dest = path.join(workDir, name);
       try {
         await copyFile(toAbs(this.ctx.config.paths.storage, r.rel_path), dest);
-        const b = await readFile(dest);
-        if (b.length !== r.size_bytes || sha256(b) !== r.file_sha256) {
+        // Copie revérifiée (vidéos : empreinte en flux, jamais le fichier entier en mémoire).
+        const ok =
+          r.kind === 'video'
+            ? (await stat(dest)).size === r.size_bytes &&
+              (await sha256Stream(dest)) === r.file_sha256
+            : await readFile(dest).then(
+                (b) => b.length === r.size_bytes && sha256(b) === r.file_sha256,
+              );
+        if (!ok) {
           await rm(dest, { force: true });
           missing.push(id);
           continue;
@@ -774,31 +787,39 @@ export class AssetService {
    * disque, empreinte conforme (revérifiée à la copie). Un média absent n'y figure pas : le plan le refuse
    * explicitement (`ASSET_MISSING`).
    */
-  async planInputs(
-    d: ClipProjectV2,
-  ): Promise<
+  async planInputs(d: ClipProjectV2): Promise<
     Record<
       string,
-      { kind: 'image' | 'audio'; file: string; sha256: string; durationMs: number | null }
+      {
+        kind: AssetKind;
+        file: string;
+        sha256: string;
+        durationMs: number | null;
+        hasAudio?: boolean;
+      }
     >
   > {
     const refs = renderAssets(d);
     const out: Record<
       string,
-      { kind: 'image' | 'audio'; file: string; sha256: string; durationMs: number | null }
-    > = {};
-    for (const id of [...refs.image, ...refs.audio]) {
-      const r = this.row(id);
-      // Seul le fichier normalisé sert au rendu (l'aperçu n'y est pas utilisé). Les vidéos ne
-      // sont pas encore rendues (PR C3) : elles n'entrent jamais ici (images et sons seulement).
-      if (!r || r.kind === 'video' || !(await this.fileMatches(r.rel_path, r.file_sha256))) {
-        continue;
+      {
+        kind: AssetKind;
+        file: string;
+        sha256: string;
+        durationMs: number | null;
+        hasAudio?: boolean;
       }
+    > = {};
+    for (const id of [...refs.image, ...refs.audio, ...refs.video]) {
+      const r = this.row(id);
+      // Seul le fichier normalisé sert au rendu (l'aperçu ou la vignette n'y sont pas utilisés).
+      if (!r || !(await this.fileMatches(r.rel_path, r.file_sha256))) continue;
       out[id] = {
         kind: r.kind,
         file: `asset-${id}.${r.format}`,
         sha256: r.file_sha256,
         durationMs: r.duration_ms,
+        ...(r.kind === 'video' ? { hasAudio: r.has_audio === 1 } : {}),
       };
     }
     return out;

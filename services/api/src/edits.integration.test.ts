@@ -467,7 +467,7 @@ describe.skipIf(!enabled)('Journal d’édition (API, étape 7b)', () => {
     expect((await t.call('GET', `/api/clip-projects/${project}`)).status).toBe(200);
   }, 300_000);
 
-  it('document v3 (vitesse) : version 3 enregistrée, relue après redémarrage ; rendu refusé explicitement, annuler revient en v2', async () => {
+  it('document v3 (vitesse) : version 3 enregistrée, relue après redémarrage ; rendu réussi ; annuler revient en v2', async () => {
     const { video, inst } = await setup();
     const { project } = await prepare(inst, video);
     const t = tools(inst, project);
@@ -502,15 +502,19 @@ describe.skipIf(!enabled)('Journal d’édition (API, étape 7b)', () => {
     expect(doc.document.segments[0]!.speed).toBe(0.75);
     expect(doc.hash).toBe(fast.body.hash);
 
-    // Rendu : la vitesse n'est rendue qu'à la PR C3 : refus nommé, jamais ignorée.
-    const render = await r.call<{ error?: { code: string; message: string } }>(
+    // Rendu : la vitesse est rendue (PR C3) : aperçu produit sans erreur.
+    const render = await r.call<{ render?: { id: string }; error?: { code: string } }>(
       'POST',
       `/api/clip-projects/${project}/renders`,
       { requestId: randomUUID(), kind: 'preview' },
     );
-    expect(render.status).toBe(409);
-    expect(render.body.error?.code).toBe('RENDER_FEATURE_UNSUPPORTED');
-    expect(render.body.error?.message).toContain('vitesse');
+    expect(render.status, JSON.stringify(render.body)).toBe(202);
+    await reloaded.services.runner.idle();
+    expect(
+      reloaded.db
+        .prepare('SELECT status, error_code FROM clip_renders WHERE id = ?')
+        .get(render.body.render!.id),
+    ).toEqual({ status: 'succeeded', error_code: null });
 
     // Annuler : retour au document v2 d'origine (même empreinte).
     const undo = await r.edit({ base: { version: 2 }, kind: 'undo', targetSeq: 2 });

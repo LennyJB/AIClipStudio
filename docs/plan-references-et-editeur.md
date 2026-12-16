@@ -153,7 +153,17 @@ vidéos (C2).
   `MEDIA_ASSET_MAX_VIDEO_SEC` (10 min). Migration 19 (table `media_assets` reconstruite avec le
   type `video` et `has_audio`). Une vidéo peut désormais être référencée par un calque vidéo ;
   son rendu reste refusé jusqu'à la C3.
-- **C3** : rendu FFmpeg (`xfade`, `eq`, `colortemperature`, `setpts`/`atempo`, mixage) et parité aperçu/export (image exacte).
+- **C3** : rendu FFmpeg et parité avec l'image exacte. **Réalisée** :
+  - vitesse : horodatages exacts par indice d'image et cadence arrondie vers le haut (l'image m
+    montre l'image source floor(m × vitesse), vérifié de 0,5 à 2×), `atempo` pour le son ;
+    masques temporels et automatisation du volume en temps SOURCE, avant le changement de vitesse ;
+  - transitions : `xfade` (fondu, fondu au noir, glissements) calé sur la grille d'images,
+    `acrossfade` sur exactement le chevauchement pour le son (sans les fondus de raccord) ;
+  - couleur : `eq` puis `colorbalance` (température), sur l'image source avant la disposition ;
+  - vidéos en calques : extrait recalé sur sa plage, même ordre d'empilement que les images, son
+    mixé comme les effets sonores (sauf vidéo muette, sans son ou export sans son) ;
+  - image exacte identique à l'export, y compris PENDANT une transition (deux lectures, même
+    mélange) et avec une vidéo visible ; graphe inchangé pour un clip sans extension.
 - **C4** : lecteur (plusieurs vidéos décodées, transitions), puis onglets Transitions et Filtres et pistes multiples dans la timeline.
 
 ### PR D — Analyse visuelle des références (voie retenue : Claude vision, sur accord)

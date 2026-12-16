@@ -51,7 +51,7 @@ function assetArgs(assets: readonly PlanAsset[] | undefined): string[] {
     '-protocol_whitelist',
     'file',
     '-f',
-    a.kind === 'image' ? 'png_pipe' : 'wav',
+    a.kind === 'image' ? 'png_pipe' : a.kind === 'video' ? 'mov' : 'wav',
     '-i',
     a.file,
   ]);
@@ -121,7 +121,33 @@ export function buildFrameArgs(
           paths.sourcePath,
         ]
       : []),
+    // Pendant une transition : seconde lecture (passage entrant), même fichier.
+    ...(frame.secondInput
+      ? [
+          '-probesize',
+          String(frame.probeBytes),
+          '-ss',
+          sec(frame.secondInput.srcMs),
+          '-t',
+          sec(INPUT_MARGIN_MS),
+          '-i',
+          paths.sourcePath,
+        ]
+      : []),
     ...assetArgs(frame.assets),
+    // Vidéos en calques visibles : lecture précise à l'instant voulu (copies vérifiées, MP4).
+    ...frame.videos.flatMap((v) => [
+      '-protocol_whitelist',
+      'file',
+      '-ss',
+      sec(v.atMs),
+      '-t',
+      sec(INPUT_MARGIN_MS),
+      '-f',
+      'mov',
+      '-i',
+      v.file,
+    ]),
     ...filterScriptArgs(syntax),
     '-map',
     '[v]',
