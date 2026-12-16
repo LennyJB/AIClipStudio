@@ -3,7 +3,7 @@
  * Une opération qui en viole un est refusée : le document n'est jamais corrigé en silence.
  */
 import { ABS_MAX_DURATION_MS, ABS_MIN_DURATION_MS } from '../project';
-import { totalEditDuration } from '../time';
+import { placeSegments, segmentEditDuration, totalEditDuration } from '../time';
 import { segmentsV2, type ClipProjectV2 } from './schema';
 
 export type InvariantCode =
@@ -12,7 +12,8 @@ export type InvariantCode =
   | 'DUPLICATE_ID'
   | 'GAP_AT_EDGE'
   | 'UNKNOWN_REFERENCE'
-  | 'INVALID_RANGE';
+  | 'INVALID_RANGE'
+  | 'INVALID_TRANSITION';
 
 export interface InvariantIssue {
   code: InvariantCode;
@@ -49,6 +50,34 @@ export function checkInvariants(d: ClipProjectV2): InvariantIssue[] {
   }
   if (d.segments[0]?.kind === 'gap' || d.segments.at(-1)?.kind === 'gap') {
     push('GAP_AT_EDGE', 'Un clip ne peut ni commencer ni finir par un vide');
+  }
+
+  // Transitions (v3) : seulement entre deux passages montrant l'image (ni en tête, ni après un
+  // vide) ; plus courtes que chacun des deux segments ; un segment ne peut pas être entièrement
+  // occupé par ses transitions d'entrée et de sortie (l'ordre des segments reste celui du montage).
+  const segs = segmentsV2(d.segments);
+  segs.forEach((s, i) => {
+    const t = s.transitionIn?.durMs;
+    if (t === undefined) return;
+    const prev = segs[i - 1];
+    if (!prev) {
+      push('INVALID_TRANSITION', `Transition sur le premier segment (${s.id})`);
+      return;
+    }
+    if (prev.kind === 'gap') {
+      push('INVALID_TRANSITION', `Transition après un vide (${s.id})`);
+      return;
+    }
+    if (t >= segmentEditDuration(s) || t >= segmentEditDuration(prev)) {
+      push('INVALID_TRANSITION', `Transition ${s.id} plus longue qu'un des deux segments`);
+    }
+  });
+  for (const p of placeSegments(segs)) {
+    const outMs = segs[p.index + 1]?.transitionIn?.durMs ?? 0;
+    const inMs = p.index > 0 ? (p.segment.transitionIn?.durMs ?? 0) : 0;
+    if (inMs + outMs >= segmentEditDuration(p.segment)) {
+      push('INVALID_TRANSITION', `Segment ${p.segment.id} entièrement couvert par ses transitions`);
+    }
   }
 
   // Références : surcharges de mise en page → segments ; sous-titres → items existants.
@@ -91,6 +120,7 @@ export function checkInvariants(d: ClipProjectV2): InvariantIssue[] {
     ['effet', d.effects],
     ['calque', d.overlays],
     ['effet sonore', d.audio.sfx],
+    ['vidéo', d.videos ?? []],
   ] as const) {
     const seen = new Set<string>();
     for (const e of list) {

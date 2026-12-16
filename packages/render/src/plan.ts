@@ -213,12 +213,20 @@ const SAMPLE_RATE = 48_000;
 /* ------------------------------------------------------------------ */
 
 /**
- * Fonctions du document v2 que le moteur ne rend pas : AUCUNE depuis la PR 7f (calques image et
- * mèmes, effets sonores rendus). Conservé pour un refus EXPLICITE si le modèle s'enrichit avant
- * le moteur : une fonction ignorée serait un défaut silencieux.
+ * Fonctions du document que le moteur ne rend pas encore : les extensions v3 (vitesse,
+ * transitions, couleur, vidéos importées), rendues à la PR C3. Refus EXPLICITE : une fonction
+ * ignorée serait un défaut silencieux (le rendu ne ressemblerait pas à l'aperçu).
  */
-export function unsupportedRenderFeatures(_d: ClipProjectV2): string[] {
-  return [];
+export function unsupportedRenderFeatures(d: ClipProjectV2): string[] {
+  const out: string[] = [];
+  const shown = d.segments.filter((s) => s.kind !== 'gap');
+  if (shown.some((s) => s.kind === 'source' && s.speed !== 1)) out.push('vitesse différente de 1');
+  if (shown.some((s) => s.transitionIn !== undefined)) out.push('transitions entre passages');
+  if (d.color !== undefined || shown.some((s) => s.color !== undefined)) {
+    out.push('réglages de couleur');
+  }
+  if (d.videos !== undefined) out.push('vidéos importées en calques');
+  return out;
 }
 
 /** Effets du catalogue de l'étape 6 : rendus par le graphe de l'étape 6 (un segment). */

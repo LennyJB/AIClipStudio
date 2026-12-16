@@ -13,6 +13,8 @@
  *  manual:<id>           sous-titre écrit par le créateur
  *  captions.config       activation, sources, style global
  *  effect:<id> overlay:<id> sfx:<id>
+ *  video:<id>            vidéo importée en calque (v3)
+ *  color                 couleur de tout le clip (v3 ; absente : neutre)
  *  track:<audioIndex>    piste audio de l'enregistrement
  *  audio.config          export sans son, normalisation
  *  mode                  fidèle / enrichi
@@ -48,6 +50,7 @@ const ENTITY_PREFIXES = {
   effect: (d: Doc) => d.effects,
   overlay: (d: Doc) => d.overlays,
   sfx: (d: Doc) => d.audio.sfx,
+  video: (d: Doc) => d.videos ?? [],
 } as const;
 type EntityPrefix = keyof typeof ENTITY_PREFIXES;
 
@@ -82,6 +85,8 @@ export function getKey(d: Doc, key: StateKey): unknown {
         return d.mode;
       case 'durationPolicy':
         return d.durationPolicy;
+      case 'color':
+        return d.color;
     }
   } else if (k in ENTITY_PREFIXES) {
     return ENTITY_PREFIXES[k as EntityPrefix](d).find((e) => e.id === arg);
@@ -140,6 +145,11 @@ export function setKey(d: Doc, key: StateKey, value: unknown): void {
       case 'durationPolicy':
         d.durationPolicy = value as Doc['durationPolicy'];
         return;
+      case 'color':
+        // Absente plutôt que neutre : un document sans extension garde son JSON v2.
+        if (value === undefined) delete d.color;
+        else d.color = value as NonNullable<Doc['color']>;
+        return;
     }
   } else if (k === 'layoutOverride') {
     d.layout.overrides = upsert(d.layout.overrides, arg, value as never);
@@ -158,6 +168,12 @@ export function setKey(d: Doc, key: StateKey, value: unknown): void {
     return;
   } else if (k === 'sfx') {
     d.audio.sfx = upsert(d.audio.sfx, arg, value as never);
+    return;
+  } else if (k === 'video') {
+    // Collection absente quand elle est vide (même raison que `color`).
+    const list = upsert(d.videos ?? [], arg, value as never);
+    if (list.length) d.videos = list;
+    else delete d.videos;
     return;
   } else if (k === 'caption') {
     const v = value as CaptionState | undefined;
@@ -211,6 +227,8 @@ export function allKeys(d: Doc): StateKey[] {
     ...d.effects.map((e) => `effect:${e.id}`),
     ...d.overlays.map((e) => `overlay:${e.id}`),
     ...d.audio.sfx.map((e) => `sfx:${e.id}`),
+    ...(d.videos ?? []).map((e) => `video:${e.id}`),
+    ...(d.color !== undefined ? ['color'] : []),
     ...d.audio.tracks.map((t) => `track:${t.audioIndex}`),
   ];
 }
@@ -221,6 +239,7 @@ export function isSensitiveKey(key: StateKey): boolean {
     key.startsWith('mask:') ||
     key.startsWith('track:') ||
     key.startsWith('sfx:') ||
+    key.startsWith('video:') ||
     key === 'audio.config' ||
     key === 'captions.config'
   );

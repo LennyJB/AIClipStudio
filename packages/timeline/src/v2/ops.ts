@@ -23,7 +23,13 @@ import {
   AudioTrackV2Schema,
   CaptionPositionSchema,
   ClipProjectV2Schema,
+  ColorAdjustSchema,
   EffectV2Schema,
+  MAX_SPEED_V3,
+  MIN_SPEED_V3,
+  requiredSchemaVersion,
+  TransitionSchema,
+  VideoOverlaySchema,
   LayerSchema,
   LAYOUT_PRESETS_V2,
   LayoutOverrideSchema,
@@ -48,6 +54,7 @@ const ENTITY_SCHEMAS = {
   effect: EffectV2Schema,
   overlay: OverlaySchema,
   sfx: SfxSchema,
+  video: VideoOverlaySchema,
   manual: ManualCaptionSchema,
   layoutOverride: LayoutOverrideSchema,
 } as const;
@@ -70,6 +77,19 @@ export const OperationSchema = z.discriminatedUnion('type', [
     .object({ type: z.literal('moveSegment'), segmentId: id, toIndex: z.number().int().min(0) })
     .strict(),
   z.object({ type: z.literal('rippleDelete'), segmentId: id }).strict(),
+  /**
+   * v3 : vitesse (segment source), transition d'entrée et couleur d'un segment. `null` retire
+   * la transition ou la couleur propre ; champ absent : inchangé.
+   */
+  z
+    .object({
+      type: z.literal('setSegmentStyle'),
+      segmentId: id,
+      speed: z.number().min(MIN_SPEED_V3).max(MAX_SPEED_V3).optional(),
+      transitionIn: TransitionSchema.nullable().optional(),
+      color: ColorAdjustSchema.nullable().optional(),
+    })
+    .strict(),
   z.object({ type: z.literal('liftDelete'), segmentId: id, gapId: id }).strict(),
   z
     .object({
@@ -186,6 +206,8 @@ export const OperationSchema = z.discriminatedUnion('type', [
     })
     .strict(),
   z.object({ type: z.literal('setMode'), mode: z.enum(['fidele', 'enrichi']) }).strict(),
+  /** v3 : couleur de tout le clip ; `null` revient au neutre (réglage retiré). */
+  z.object({ type: z.literal('setColor'), color: ColorAdjustSchema.nullable() }).strict(),
   // Inverse générique (annuler)
   z
     .object({
@@ -272,6 +294,23 @@ function requireAbsentId(d: ClipProjectV2, newId: string) {
   }
 }
 
+/** Segment sans sa transition d'entrée (nouvelle copie). */
+function withoutTransition(s: SegmentV2): SegmentV2 {
+  if (s.kind === 'gap' || s.transitionIn === undefined) return s;
+  const rest = { ...s };
+  delete rest.transitionIn;
+  return rest;
+}
+
+/**
+ * Règle des transitions après un changement de structure : une transition n'existe qu'ENTRE deux
+ * passages montrant l'image. Le segment devenu premier, ou qui suit désormais un vide, perd sa
+ * transition d'entrée (comportement défini de l'opération, pas une correction silencieuse).
+ */
+function dropOrphanTransitions(segs: SegmentV2[]): SegmentV2[] {
+  return segs.map((s, i) => (i === 0 || segs[i - 1]!.kind === 'gap' ? withoutTransition(s) : s));
+}
+
 /** Une entité placée en temps MONTAGE dépend de la structure (durée totale) : elle lit `segments`. */
 const readsStructure = (e: Record<string, unknown>) =>
   (e['timing'] as { anchor?: string } | undefined)?.anchor === 'edit';
@@ -294,11 +333,12 @@ function plan(d: ClipProjectV2, op: Operation): Plan {
         throw new OpError('VALIDATION_FAILED', 'Coupe hors du segment source');
       }
       requireAbsentId(d, op.newId);
+      // La transition d'entrée reste sur la première moitié ; la seconde suit sans transition.
       segs.splice(
         i,
         1,
         { ...s, srcEndMs: op.atSrcMs },
-        { ...s, id: op.newId, srcStartMs: op.atSrcMs },
+        withoutTransition({ ...s, id: op.newId, srcStartMs: op.atSrcMs }),
       );
       writes.set('segments', segs);
       // La surcharge de disposition du segment coupé s'applique aux deux moitiés.
@@ -342,7 +382,7 @@ function plan(d: ClipProjectV2, op: Operation): Plan {
       const i = segIndex(d, op.segmentId);
       const [s] = segs.splice(i, 1);
       segs.splice(Math.min(op.toIndex, segs.length), 0, s!);
-      writes.set('segments', segs);
+      writes.set('segments', dropOrphanTransitions(segs));
       break;
     }
     case 'rippleDelete':
@@ -354,14 +394,16 @@ function plan(d: ClipProjectV2, op: Operation): Plan {
         segs.splice(i, 1);
       } else {
         requireAbsentId(d, op.gapId);
-        // Sans décalage : un vide de MÊME durée de montage remplace le segment.
+        // Sans décalage : un vide de même durée de montage remplace le segment (moins sa
+        // transition d'entrée : le vide ne chevauche rien, il commence où elle commençait à finir).
+        const overlap = s.kind === 'gap' ? 0 : (s.transitionIn?.durMs ?? 0);
         segs.splice(i, 1, {
           id: op.gapId,
           kind: 'gap',
-          editDurMs: segmentEditDuration(segmentsV2([s])[0]!),
+          editDurMs: segmentEditDuration(segmentsV2([s])[0]!) - (i > 0 ? overlap : 0),
         });
       }
-      writes.set('segments', segs);
+      writes.set('segments', dropOrphanTransitions(segs));
       const ov = `layoutOverride:${op.segmentId}`;
       reads.add(ov);
       if (getKey(d, ov) !== undefined) writes.set(ov, undefined);
@@ -378,17 +420,21 @@ function plan(d: ClipProjectV2, op: Operation): Plan {
       requireAbsentId(d, op.newId);
       if (op.freezeId === op.newId)
         throw new OpError('VALIDATION_FAILED', 'Identifiants identiques');
+      // L'arrêt garde la couleur du passage figé ; transition d'entrée sur la première partie.
       const freeze: SegmentV2 = {
         id: op.freezeId,
         kind: 'freeze',
         srcAtMs: op.atSrcMs,
         editDurMs: op.editDurMs,
+        ...(s.color ? { color: clone(s.color) } : {}),
       };
-      segs.splice(i, 1, { ...s, srcEndMs: op.atSrcMs }, freeze, {
-        ...s,
-        id: op.newId,
-        srcStartMs: op.atSrcMs,
-      });
+      segs.splice(
+        i,
+        1,
+        { ...s, srcEndMs: op.atSrcMs },
+        freeze,
+        withoutTransition({ ...s, id: op.newId, srcStartMs: op.atSrcMs }),
+      );
       writes.set('segments', segs);
       // La surcharge de disposition du segment s'applique aussi à l'arrêt et à la partie après.
       const ov = `layoutOverride:${op.segmentId}`;
@@ -662,6 +708,38 @@ function plan(d: ClipProjectV2, op: Operation): Plan {
     case 'setMode':
       writes.set('mode', op.mode);
       break;
+    case 'setSegmentStyle': {
+      const segs = seg();
+      const i = segIndex(d, op.segmentId);
+      const s = segs[i]!;
+      if (s.kind === 'gap') {
+        throw new OpError('VALIDATION_FAILED', 'Un vide n’a ni vitesse, ni transition, ni couleur');
+      }
+      if (op.speed !== undefined && s.kind !== 'source') {
+        throw new OpError('VALIDATION_FAILED', 'Vitesse réservée aux passages de l’enregistrement');
+      }
+      const next: SegmentV2 =
+        op.speed !== undefined && s.kind === 'source' ? { ...s, speed: op.speed } : { ...s };
+      if (op.transitionIn === null) delete (next as { transitionIn?: unknown }).transitionIn;
+      else if (op.transitionIn !== undefined) {
+        if (i === 0 || segs[i - 1]!.kind === 'gap') {
+          throw new OpError(
+            'VALIDATION_FAILED',
+            'Une transition relie deux passages : ni sur le premier, ni après un vide',
+          );
+        }
+        (next as { transitionIn?: unknown }).transitionIn = op.transitionIn;
+      }
+      if (op.color === null) delete (next as { color?: unknown }).color;
+      else if (op.color !== undefined) (next as { color?: unknown }).color = op.color;
+      segs[i] = next;
+      writes.set('segments', segs);
+      break;
+    }
+    case 'setColor':
+      reads.add('color');
+      writes.set('color', op.color ?? undefined);
+      break;
     case 'restore': {
       const expects = new Map<StateKey, string | null>();
       for (const e of op.entries) {
@@ -764,6 +842,9 @@ export function applyOperation(
 
   const draft = clone(doc);
   for (const [key, value] of p.writes) setKey(draft, key, clone(value));
+  // Version déduite du contenu : 3 dès qu'une extension v3 est utilisée, 2 sinon (empreintes v2
+  // inchangées pour les documents qui n'en utilisent pas).
+  draft.schemaVersion = requiredSchemaVersion(draft);
 
   const parsed = ClipProjectV2Schema.safeParse(draft);
   if (!parsed.success) {

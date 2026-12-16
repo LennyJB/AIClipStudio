@@ -106,18 +106,46 @@ Migration 16. Détails : `docs/style-de-montage.md`.
 - Brouillons, synchronisation, conflits et historique : intacts, car on garde les mêmes opérations.
 - Tests : unitaires (gestes → opérations, un lot par geste), E2E (glisser-déposer, déplacement, rognage, multi-sélection, annuler/rétablir), captures 1280 / 1920 / 2560.
 
-### PR C — Document v3 : multi-pistes vidéo, transitions, filtres, vitesse, musique (gros chantier serveur)
+### PR C — Document v3 : multi-pistes vidéo, transitions, filtres, vitesse (gros chantier serveur)
+
+**Décisions du créateur (décembre 2026)** :
+
+- PR C dans l'ordre (C1 → C4), **avant** la PR B ;
+- **pas de musique** : le créateur l'ajoute lui-même (pistes de musique retirées de C1 et C2) ;
+- vidéos importées **en calques** uniquement (jamais insérées dans la séquence) ;
+- transitions **avec chevauchement** : les deux passages se superposent et le clip raccourcit
+  de la durée de la transition ;
+- couleur : un réglage pour **tout le clip**, remplaçable **passage par passage**.
+
+**C1 — réalisée** : extensions dans le schéma du document, ABSENTES tant qu'elles ne sont pas
+utilisées. Un document sans extension reste exactement un document v2 (même JSON, même
+empreinte) : journaux et révisions existants valides, rien n'est réécrit ni migré. Dès qu'une
+extension est utilisée, `schemaVersion` vaut 3 (déduit du contenu après chaque opération).
+
+| Extension                                                                                  | Où dans le document                           | Opération                              |
+| ------------------------------------------------------------------------------------------ | --------------------------------------------- | -------------------------------------- |
+| Vitesse 0,5–2×                                                                             | `segments[i].speed` (segment source)          | `setSegmentStyle`                      |
+| Transition d'entrée (fondu enchaîné, fondu au noir, glissement gauche / haut ; 100 ms–2 s) | `segments[i].transitionIn`                    | `setSegmentStyle`                      |
+| Couleur (luminosité, contraste, saturation, température)                                   | `color` (clip), `segments[i].color` (passage) | `setColor`, `setSegmentStyle`          |
+| Vidéo importée en calque (cadre, opacité, ordre, instant de départ, son réglable ou coupé) | `videos`                                      | `setEntity` / `removeEntity` (`video`) |
+
+Règles : une transition relie deux passages montrant l'image (jamais en tête ni après un
+vide) ; plus courte que chacun des deux ; un passage n'est jamais entièrement couvert par ses
+transitions. Pendant une transition, un instant appartient au passage sortant. Couper, déplacer
+en tête, supprimer sans décalage : la transition devenue orpheline disparaît (comportement de
+l'opération). Le rendu refuse ces extensions en les nommant (`RENDER_FEATURE_UNSUPPORTED`)
+jusqu'à la C3 ; une vidéo référencée est refusée tant que la bibliothèque n'accepte pas les
+vidéos (C2).
 
 - **C1** : schéma v3 et migration v2 → v3 **à la lecture** (les projets existants restent valides, rien n'est réécrit) :
   - pistes vidéo multiples (source + vidéos importées) ;
   - transitions entre plans adjacents (fondu, fondu au noir, glissement) ;
   - filtres (luminosité, contraste, saturation, température) ;
-  - vitesse 0,5–2× ;
-  - pistes de musique avec fondus.
+  - vitesse 0,5–2×.
 
   Nouvelles opérations, inverses, empreintes et tests de propriétés.
 
-- **C2** : bibliothèque — vidéos et musiques longues (proxy et forme d'onde). Une **nouvelle** migration.
+- **C2** : bibliothèque — vidéos (proxy et forme d'onde). Une **nouvelle** migration.
 - **C3** : rendu FFmpeg (`xfade`, `eq`, `colortemperature`, `setpts`/`atempo`, mixage) et parité aperçu/export (image exacte).
 - **C4** : lecteur (plusieurs vidéos décodées, transitions), puis onglets Transitions et Filtres et pistes multiples dans la timeline.
 

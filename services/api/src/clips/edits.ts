@@ -31,6 +31,7 @@ import {
   OpError,
   projectToV1,
   PROJECT_SCHEMA_VERSION_V2,
+  PROJECT_SCHEMA_VERSION_V3,
   ProjectError,
   type AppliedOp,
   type ApplyContext,
@@ -174,7 +175,11 @@ export class EditService {
     const rev = this.clips.revision(projectId, revision);
     if (!rev) throw new AppError('JOURNAL_CORRUPTED', `Point de contrôle ${revision} introuvable`);
     try {
-      if (rev.schemaVersion === PROJECT_SCHEMA_VERSION_V2)
+      // v2 et v3 partagent le même schéma (extensions v3 absentes d'un document v2).
+      if (
+        rev.schemaVersion === PROJECT_SCHEMA_VERSION_V2 ||
+        rev.schemaVersion === PROJECT_SCHEMA_VERSION_V3
+      )
         return ClipProjectV2Schema.parse(rev.document);
       const v1 = migrateProject(rev.document);
       const m = this.clips.manifest(v1.source.integrityManifestId);
@@ -286,7 +291,7 @@ export class EditService {
     this.clips.insertRevision({
       projectId,
       revision: at,
-      schemaVersion: PROJECT_SCHEMA_VERSION_V2,
+      schemaVersion: doc.schemaVersion,
       documentJson: canonicalJson(doc),
       documentHash: hash,
       changeSummary: 'point de contrôle',

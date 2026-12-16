@@ -35,6 +35,20 @@ export function arbOperation(d: ClipProjectV2): fc.Arbitrary<Operation> {
     )
     .map(([x, y, ww, h]) => ({ x: x / 100, y: y / 100, w: ww / 100, h: h / 100 }));
 
+  const color = fc
+    .tuple(
+      fc.integer({ min: -50, max: 50 }),
+      fc.integer({ min: 50, max: 150 }),
+      fc.integer({ min: 0, max: 200 }),
+      fc.integer({ min: -100, max: 100 }),
+    )
+    .map(([b, c, sat, t]) => ({
+      brightness: b / 100,
+      contrast: c / 100,
+      saturation: sat / 100,
+      temperature: t / 100,
+    }));
+
   const ops: fc.Arbitrary<Operation>[] = [
     fc.record({
       type: fc.constant('splitSegment' as const),
@@ -148,6 +162,61 @@ export function arbOperation(d: ClipProjectV2): fc.Arbitrary<Operation> {
       type: fc.constant('removeEntity' as const),
       collection: fc.constant('effect' as const),
       id: pick(d.effects.map((e) => e.id)),
+    }),
+    // Extensions v3 : vitesse, transition d'entrée, couleur (segment et clip), vidéos.
+    fc
+      .record({
+        type: fc.constant('setSegmentStyle' as const),
+        segmentId: pick(segIds),
+        speed: fc.option(fc.constantFrom(0.5, 0.75, 1, 1.5, 2), { nil: undefined }),
+        transitionIn: fc.option(
+          fc.option(
+            fc.record({
+              kind: fc.constantFrom(
+                'crossfade' as const,
+                'fade_black' as const,
+                'slide_left' as const,
+                'slide_up' as const,
+              ),
+              durMs: fc.integer({ min: 100, max: 2_000 }),
+            }),
+            { nil: null },
+          ),
+          { nil: undefined },
+        ),
+        color: fc.option(fc.option(color, { nil: null }), { nil: undefined }),
+      })
+      .map(
+        (o) =>
+          Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Operation,
+      ),
+    fc.record({ type: fc.constant('setColor' as const), color: fc.option(color, { nil: null }) }),
+    fc
+      .record({
+        id: newId,
+        timing: fc.oneof(srcTiming, editTiming),
+        frame: rect,
+        muted: fc.boolean(),
+      })
+      .map(({ id, timing, frame, muted }) => ({
+        type: 'setEntity' as const,
+        collection: 'video' as const,
+        entity: {
+          id,
+          assetId: 'b'.repeat(64),
+          timing,
+          srcInMs: 0,
+          frame,
+          opacity: 1,
+          z: 2,
+          gainDb: -6,
+          muted,
+        },
+      })),
+    fc.record({
+      type: fc.constant('removeEntity' as const),
+      collection: fc.constant('video' as const),
+      id: pick((d.videos ?? []).map((v) => v.id)),
     }),
     fc.record({
       type: fc.constant('setLayout' as const),

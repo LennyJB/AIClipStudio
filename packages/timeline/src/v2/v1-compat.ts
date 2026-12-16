@@ -14,9 +14,11 @@ import { canonicalJson, ClipProjectSchema, type ClipProject } from '../project';
 import { allKeys, getKey, keyFingerprint } from './keys';
 import { migrateV1ToV2 } from './migrate';
 import { applyOperation, OpError, type ApplyContext, type Operation } from './ops';
-import type { ClipProjectV2 } from './schema';
+import { usesV3, type ClipProjectV2 } from './schema';
 
 export function projectToV1(d: ClipProjectV2): ClipProject | null {
+  // Extensions v3 (vitesse, transitions, couleur, vidéos) : aucune projection v1 possible.
+  if (usesV3(d)) return null;
   const candidate = {
     schemaVersion: 1,
     origin: d.origin,

@@ -345,3 +345,52 @@ describe('fond du vide : couleur de la mise en page', () => {
     expect(buildRenderPlanV2(input(d)).filterComplex).toContain('color=c=0x12AB9F:');
   });
 });
+
+describe('extensions v3 du document (rendues à la PR C3)', () => {
+  it('vitesse, transition, couleur, vidéo : refus explicite et nommé, jamais ignorées en silence', () => {
+    const base = doc();
+    const [first] = base.segments;
+    if (first?.kind !== 'source') throw new Error('segment source attendu');
+    const mid = Math.round((first.srcStartMs + first.srcEndMs) / 2);
+    const cut: SegmentV2[] = [
+      { ...first, srcEndMs: mid },
+      {
+        ...first,
+        id: 'b',
+        srcStartMs: mid,
+        speed: 1.5,
+        transitionIn: { kind: 'crossfade', durMs: 400 },
+      },
+    ];
+    const d = ClipProjectV2Schema.parse({
+      ...base,
+      schemaVersion: 3,
+      segments: cut,
+      color: { brightness: 0.1, contrast: 1, saturation: 1, temperature: 0 },
+      videos: [
+        {
+          id: 'v',
+          assetId: 'c'.repeat(64),
+          timing: { anchor: 'edit', from: 'start', offsetMs: 0, durMs: 1_000 },
+          srcInMs: 0,
+          frame: { x: 0, y: 0, w: 0.5, h: 0.5 },
+          opacity: 1,
+          z: 1,
+          gainDb: 0,
+          muted: true,
+        },
+      ],
+    });
+    expect(unsupportedRenderFeatures(d)).toEqual([
+      'vitesse différente de 1',
+      'transitions entre passages',
+      'réglages de couleur',
+      'vidéos importées en calques',
+    ]);
+    expect(() => buildRenderPlanV2(input(d))).toThrow(
+      expect.objectContaining({ code: 'RENDER_FEATURE_UNSUPPORTED' }),
+    );
+    // Document sans extension : rien à refuser.
+    expect(unsupportedRenderFeatures(base)).toEqual([]);
+  });
+});

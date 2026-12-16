@@ -40,9 +40,19 @@ export function editMs(n: number): EditMs {
 export const MIN_SPEED = 0.25;
 export const MAX_SPEED = 4;
 
+/**
+ * Transition d'ENTRÉE d'un segment (document v3) : le segment commence `durMs` AVANT la fin du
+ * précédent, les deux se chevauchent (fondu enchaîné, glissement…) et le clip raccourcit
+ * d'autant. Absente : coupe franche. Jamais sur le premier segment.
+ */
+export interface TransitionIn {
+  durMs: number;
+}
+
 export interface SourceSegment {
   id: string;
   kind: 'source';
+  transitionIn?: TransitionIn;
   srcStartMs: SourceMs;
   srcEndMs: SourceMs;
   /** 1 = vitesse normale ; 2 = deux fois plus rapide (durée de montage divisée par 2). */
@@ -53,6 +63,7 @@ export interface SourceSegment {
 export interface FreezeSegment {
   id: string;
   kind: 'freeze';
+  transitionIn?: TransitionIn;
   srcAtMs: SourceMs;
   editDurMs: number;
 }
@@ -64,6 +75,7 @@ export interface FreezeSegment {
 export interface GapSegment {
   id: string;
   kind: 'gap';
+  transitionIn?: TransitionIn;
   editDurMs: number;
 }
 
@@ -107,18 +119,27 @@ export interface PlacedSegment {
   editEndMs: EditMs;
 }
 
-/** Positionne les segments en temps montage (somme cumulée). */
+/** Chevauchement avec le segment précédent (transition d'entrée ; 0 pour le premier). */
+export function segmentOverlapMs(seg: Segment, index: number): number {
+  return index > 0 ? (seg.transitionIn?.durMs ?? 0) : 0;
+}
+
+/**
+ * Positionne les segments en temps montage : chacun commence à la fin du précédent, moins sa
+ * transition d'entrée (chevauchement). Sans transition : somme cumulée des durées.
+ */
 export function placeSegments(segments: readonly Segment[]): PlacedSegment[] {
   let cursor = 0;
   return segments.map((segment, index) => {
-    const start = cursor;
-    cursor += segmentEditDuration(segment);
+    const start = Math.max(0, cursor - segmentOverlapMs(segment, index));
+    cursor = start + segmentEditDuration(segment);
     return { segment, index, editStartMs: start as EditMs, editEndMs: cursor as EditMs };
   });
 }
 
+/** Durée du montage : fin du dernier segment (chevauchements des transitions déduits). */
 export function totalEditDuration(segments: readonly Segment[]): number {
-  return segments.reduce((sum, s) => sum + segmentEditDuration(s), 0);
+  return placeSegments(segments).at(-1)?.editEndMs ?? 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -201,7 +222,13 @@ function findPlacedAt(placed: readonly PlacedSegment[], t: number): PlacedSegmen
     const p = placed[mid]!;
     if (t < p.editStartMs) hi = mid - 1;
     else if (t >= p.editEndMs) lo = mid + 1;
-    else return p;
+    else {
+      // Pendant une transition, deux segments se chevauchent : l'instant appartient au segment
+      // SORTANT (le premier), de façon déterministe.
+      let i = mid;
+      while (i > 0 && t < placed[i - 1]!.editEndMs && t >= placed[i - 1]!.editStartMs) i--;
+      return placed[i]!;
+    }
   }
   return null;
 }

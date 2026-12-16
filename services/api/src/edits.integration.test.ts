@@ -467,6 +467,57 @@ describe.skipIf(!enabled)('Journal d’édition (API, étape 7b)', () => {
     expect((await t.call('GET', `/api/clip-projects/${project}`)).status).toBe(200);
   }, 300_000);
 
+  it('document v3 (vitesse) : version 3 enregistrée, relue après redémarrage ; rendu refusé explicitement, annuler revient en v2', async () => {
+    const { video, inst } = await setup();
+    const { project } = await prepare(inst, video);
+    const t = tools(inst, project);
+    const d0 = await t.doc();
+    const first = d0.document.segments[0]!.id;
+    const fast = await t.edit({
+      base: { version: 1 },
+      kind: 'do',
+      ops: [{ type: 'setSegmentStyle', segmentId: first, speed: 0.75 }],
+    });
+    expect(fast.status, JSON.stringify(fast.body)).toBe(200);
+    expect(inst.services.clips.edits.checkpoint(project)).toBe(2);
+    expect(
+      inst.db
+        .prepare(
+          'SELECT schema_version FROM clip_project_revisions WHERE project_id = ? AND revision = 2',
+        )
+        .get(project),
+    ).toEqual({ schema_version: 3 });
+
+    // Nouvelle connexion : la révision v3 et le journal se relisent, empreinte comprise.
+    await inst.app.close();
+    const reloaded = open();
+    const r = tools(reloaded, project);
+    const doc = (
+      await r.call<{
+        document: { schemaVersion: number; segments: { speed?: number }[] };
+        hash: string;
+      }>('GET', `/api/clip-projects/${project}/document`)
+    ).body;
+    expect(doc.document.schemaVersion).toBe(3);
+    expect(doc.document.segments[0]!.speed).toBe(0.75);
+    expect(doc.hash).toBe(fast.body.hash);
+
+    // Rendu : la vitesse n'est rendue qu'à la PR C3 : refus nommé, jamais ignorée.
+    const render = await r.call<{ error?: { code: string; message: string } }>(
+      'POST',
+      `/api/clip-projects/${project}/renders`,
+      { requestId: randomUUID(), kind: 'preview' },
+    );
+    expect(render.status).toBe(409);
+    expect(render.body.error?.code).toBe('RENDER_FEATURE_UNSUPPORTED');
+    expect(render.body.error?.message).toContain('vitesse');
+
+    // Annuler : retour au document v2 d'origine (même empreinte).
+    const undo = await r.edit({ base: { version: 2 }, kind: 'undo', targetSeq: 2 });
+    expect(undo.status, JSON.stringify(undo.body)).toBe(200);
+    expect(undo.body.hash).toBe(d0.hash);
+  }, 300_000);
+
   it('points de contrôle : avant rendu et tous les 200 lots ; rejeu vérifié (journal altéré détecté)', async () => {
     const { video, inst } = await setup();
     const { project } = await prepare(inst, video);
