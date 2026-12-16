@@ -270,7 +270,7 @@ export function addTextOverlay(
 /** Média de la bibliothèque choisi par le créateur (identifiant et caractéristiques utiles). */
 export interface PickedAsset {
   id: string;
-  kind: 'image' | 'audio';
+  kind: 'image' | 'audio' | 'video';
   width: number | null;
   height: number | null;
   durationMs: number | null;

@@ -1417,3 +1417,10 @@ ul.proposals > li {
     margin-bottom: 0.4rem;
   }
 }
+/* Bibliothèque : lecteur d'une vidéo importée (PR C2). */
+.lib-actions video {
+  width: 100%;
+  max-height: 140px;
+  background: #000;
+  border-radius: 4px;
+}

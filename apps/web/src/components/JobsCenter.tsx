@@ -16,6 +16,7 @@ export const JOB_TYPE_LABELS: Record<string, string> = {
   thumbnail_sprite: 'Vignettes',
   detect_content_types: 'Détection des types de contenu',
   install_vision_model: 'Téléchargement du modèle de reconnaissance d’image',
+  import_video_asset: 'Préparation d’une vidéo de la bibliothèque',
 };
 
 type Filter = 'active' | 'failed' | 'done' | 'all';

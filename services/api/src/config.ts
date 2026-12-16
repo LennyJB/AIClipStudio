@@ -173,6 +173,9 @@ export const EnvSchema = z.object({
   MEDIA_ASSET_MAX_MB: z.coerce.number().int().min(1).max(200).default(25),
   MEDIA_ASSET_MAX_IMAGE_SIDE: z.coerce.number().int().min(64).max(8192).default(4096),
   MEDIA_ASSET_MAX_AUDIO_SEC: z.coerce.number().int().min(1).max(300).default(60),
+  /** Vidéos de la bibliothèque (PR C2) : taille du fichier importé et durée maximales. */
+  MEDIA_ASSET_MAX_VIDEO_MB: z.coerce.number().int().min(1).max(16_384).default(2048),
+  MEDIA_ASSET_MAX_VIDEO_SEC: z.coerce.number().int().min(1).max(3_600).default(600),
   /**
    * Taille maximale d'une vidéo de référence téléversée (Mo) : vidéo montée ou vidéo brute
    * (fichier entier reçu avant d'en garder un extrait). Copiée dans storage/style-references/.
@@ -306,7 +309,14 @@ export interface AppConfig {
   };
   audioTrackRoles: TrackRole[];
   cache: { maxBytes: number };
-  assets: { maxBytes: number; maxImageSide: number; maxImagePixels: number; maxAudioMs: number };
+  assets: {
+    maxBytes: number;
+    maxImageSide: number;
+    maxImagePixels: number;
+    maxAudioMs: number;
+    /** Vidéos (PR C2). */
+    video: { maxBytes: number; maxDurationMs: number };
+  };
   styleReferences: { maxBytes: number };
   render: { finalCrf: number; x264Preset: string; previewHeight: number; probeBytes: number };
   clipWindow: { marginMs: number; gridMs: number };
@@ -430,6 +440,10 @@ export function loadConfig(env: NodeJS.ProcessEnv, rootDir: string = ROOT_DIR): 
       maxImageSide: e.MEDIA_ASSET_MAX_IMAGE_SIDE,
       maxImagePixels: e.MEDIA_ASSET_MAX_IMAGE_SIDE * e.MEDIA_ASSET_MAX_IMAGE_SIDE,
       maxAudioMs: e.MEDIA_ASSET_MAX_AUDIO_SEC * 1000,
+      video: {
+        maxBytes: e.MEDIA_ASSET_MAX_VIDEO_MB * 1024 * 1024,
+        maxDurationMs: e.MEDIA_ASSET_MAX_VIDEO_SEC * 1000,
+      },
     },
     styleReferences: { maxBytes: e.STYLE_REFERENCE_MAX_MB * 1024 * 1024 },
     render: {

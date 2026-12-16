@@ -1,10 +1,11 @@
 /**
- * Bibliothèque de médias (étape 7, PR 7f) : import (avec déclaration de droits obligatoire),
- * aperçus, métadonnées, fichiers manquants signalés, suppression (refusée par le serveur tant
- * qu'un projet utilise le média). Utilisée seule (page d'accueil) ou comme sélecteur dans
- * l'éditeur (`onPick`).
+ * Bibliothèque de médias (étape 7, PR 7f ; vidéos : PR C2) : import (avec déclaration de droits
+ * obligatoire et progression de l'envoi), aperçus, métadonnées, fichiers manquants signalés,
+ * suppression (refusée par le serveur tant qu'un projet utilise le média). Une vidéo est
+ * convertie par le serveur en tâche de fond : sa préparation est suivie jusqu'au bout. Utilisée
+ * seule (page d'accueil) ou comme sélecteur dans l'éditeur (`onPick`).
  */
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ACCEPT,
   formatBytes,
@@ -13,8 +14,10 @@ import {
   notifyLibraryChanged,
   RIGHTS_LABELS,
   type AssetDto,
+  type AssetKind,
   type AssetRights,
   type LibraryApi,
+  type PendingImport,
 } from './api';
 import { useLibrary } from './useLibrary';
 
@@ -39,17 +42,53 @@ interface Props {
   api?: LibraryApi;
   /** Mode sélecteur (éditeur) : un clic choisit le média ; seuls les médias présents. */
   onPick?: (a: AssetDto) => void;
-  kind?: 'image' | 'audio';
+  kind?: AssetKind;
   title?: string;
+  /** Intervalle de suivi d'une vidéo en préparation (ms). */
+  pollMs?: number;
 }
 
-export function LibraryPanel({ api = libraryApi, onPick, kind, title }: Props) {
+const duration = (ms: number | null) => {
+  const s = Math.round((ms ?? 0) / 1000);
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')}`;
+};
+
+export function LibraryPanel({ api = libraryApi, onPick, kind, title, pollMs = 1000 }: Props) {
   const lib = useLibrary(api);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [rights, setRights] = useState<AssetRights | ''>('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [sent, setSent] = useState<number | null>(null);
+  const [preparing, setPreparing] = useState<PendingImport | null>(null);
+
+  // Vidéo en préparation : suivie jusqu'à la fin (réussite, refus ou arrêt).
+  useEffect(() => {
+    if (!preparing) return;
+    const timer = setInterval(() => {
+      api.job(preparing.job.id).then(
+        ({ job }) => {
+          if (job.status === 'queued' || job.status === 'running') {
+            setPreparing((p) => p && { ...p, job: { ...p.job, ...job } });
+            return;
+          }
+          setPreparing(null);
+          if (job.status === 'succeeded') {
+            setMessage({ kind: 'ok', text: `« ${preparing.displayName} » importée.` });
+            notifyLibraryChanged();
+          } else {
+            setMessage({
+              kind: 'error',
+              text: `Vidéo refusée : ${job.error?.message ?? 'préparation interrompue'}`,
+            });
+          }
+        },
+        () => undefined,
+      );
+    }, pollMs);
+    return () => clearInterval(timer);
+  }, [preparing, api, pollMs]);
 
   const shown = (lib.assets ?? []).filter((a) => !kind || a.kind === kind);
 
@@ -58,20 +97,28 @@ export function LibraryPanel({ api = libraryApi, onPick, kind, title }: Props) {
     if (!file || !rights) return;
     setBusy(true);
     setMessage(null);
+    setSent(0);
     try {
-      const r = await api.upload(file, { name: file.name, rights, rightsNote: note });
+      const r = await api.upload(file, { name: file.name, rights, rightsNote: note }, (p) =>
+        setSent(p.total ? p.loaded / p.total : 0),
+      );
+      if (fileRef.current) fileRef.current.value = '';
+      if ('pending' in r) {
+        setPreparing(r.pending);
+        return;
+      }
       setMessage({
         kind: 'ok',
         text: r.duplicate
           ? `« ${r.asset.displayName} » était déjà dans la bibliothèque (aucune copie ajoutée).`
           : `« ${r.asset.displayName} » importé.`,
       });
-      if (fileRef.current) fileRef.current.value = '';
       notifyLibraryChanged();
     } catch (err) {
       setMessage({ kind: 'error', text: `Import refusé : ${libraryError(err)}` });
     } finally {
       setBusy(false);
+      setSent(null);
     }
   };
 
@@ -91,9 +138,11 @@ export function LibraryPanel({ api = libraryApi, onPick, kind, title }: Props) {
     <section className="card library" aria-label="Bibliothèque de médias">
       <h2>{title ?? 'Bibliothèque de médias'}</h2>
       <p className="small muted">
-        Images fixes (PNG, JPEG, WebP, GIF non animé) et effets sonores courts (WAV, MP3, OGG, FLAC,
-        M4A). Chaque fichier est vérifié puis ré-encodé par le serveur ; il reste sur cet
-        ordinateur. N’importez que des médias que vous avez le droit d’utiliser.
+        Images fixes (PNG, JPEG, WebP, GIF non animé), effets sonores courts (WAV, MP3, OGG, FLAC,
+        M4A) et vidéos (MP4, MOV, M4V, WebM, MKV), à placer en calques par-dessus le stream. Chaque
+        fichier est vérifié puis ré-encodé par le serveur (les vidéos en MP4 1080p au plus, ce qui
+        peut prendre un moment) ; il reste sur cet ordinateur. N’importez que des médias que vous
+        avez le droit d’utiliser.
       </p>
       <div className="lib-import">
         <input
@@ -137,6 +186,18 @@ export function LibraryPanel({ api = libraryApi, onPick, kind, title }: Props) {
           {busy ? 'Import…' : 'Importer'}
         </button>
       </div>
+      {sent !== null && (
+        <p className="small muted" role="status" data-testid="library-upload">
+          Envoi : {Math.round(sent * 100)} %
+        </p>
+      )}
+      {preparing && (
+        <p className="small" role="status" data-testid="library-preparing">
+          Préparation de « {preparing.displayName} » (conversion en MP4) :{' '}
+          {Math.round(preparing.job.progress * 100)} %. Vous pouvez changer de page : elle continue
+          sur le serveur.
+        </p>
+      )}
       {message && (
         <p
           className={message.kind === 'error' ? 'error' : 'small'}
@@ -163,7 +224,7 @@ export function LibraryPanel({ api = libraryApi, onPick, kind, title }: Props) {
             data-testid="library-item"
             data-asset-id={a.id}
           >
-            {a.kind === 'image' ? (
+            {a.kind === 'image' || a.kind === 'video' ? (
               a.status === 'ok' ? (
                 <img
                   src={api.previewUrl(a.id)}
@@ -184,7 +245,9 @@ export function LibraryPanel({ api = libraryApi, onPick, kind, title }: Props) {
               <span className="small muted">
                 {a.kind === 'image'
                   ? `${a.width}×${a.height}`
-                  : `${((a.durationMs ?? 0) / 1000).toFixed(2)} s`}{' '}
+                  : a.kind === 'video'
+                    ? `Vidéo ${a.width}×${a.height} · ${duration(a.durationMs)}${a.hasAudio ? '' : ' · sans son'}`
+                    : `${((a.durationMs ?? 0) / 1000).toFixed(2)} s`}{' '}
                 · {formatBytes(a.sizeBytes)} · {RIGHTS_LABELS[a.rights]}
               </span>
               {a.status === 'missing' && (
@@ -195,6 +258,16 @@ export function LibraryPanel({ api = libraryApi, onPick, kind, title }: Props) {
               )}
             </div>
             <div className="lib-actions">
+              {a.kind === 'video' && a.status === 'ok' && (
+                <video
+                  controls
+                  preload="none"
+                  src={api.fileUrl(a.id)}
+                  poster={api.previewUrl(a.id)}
+                  aria-label={`Lire ${a.displayName}`}
+                  data-testid="library-video"
+                />
+              )}
               {a.kind === 'audio' && a.status === 'ok' && (
                 <audio
                   controls
