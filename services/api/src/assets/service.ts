@@ -109,12 +109,17 @@ export interface AssetUsage {
   activeRenders: number;
 }
 
-/** Médias référencés par un document (calques image et mème, effets sonores). */
-export function referencedAssets(d: ClipProjectV2): { image: string[]; audio: string[] } {
+/** Médias référencés par un document (calques image et mème, effets sonores, vidéos v3). */
+export function referencedAssets(d: ClipProjectV2): {
+  image: string[];
+  audio: string[];
+  video: string[];
+} {
   const image = new Set<string>();
   for (const o of d.overlays) if (o.kind !== 'text' && o.assetId) image.add(o.assetId);
   const audio = new Set(d.audio.sfx.map((s) => s.assetId));
-  return { image: [...image].sort(), audio: [...audio].sort() };
+  const video = new Set((d.videos ?? []).map((v) => v.assetId));
+  return { image: [...image].sort(), audio: [...audio].sort(), video: [...video].sort() };
 }
 
 /**
@@ -503,9 +508,12 @@ export class AssetService {
     const refs = referencedAssets(d);
     const bad: string[] = [];
     const check = this.ctx.db.prepare('SELECT kind FROM media_assets WHERE id = ?');
+    // Vidéos : type de média ajouté à la bibliothèque avec la PR C2 ; d'ici là, toute référence
+    // vidéo est refusée (aucun média de ce type ne peut exister).
     for (const [kind, ids] of [
       ['image', refs.image],
       ['audio', refs.audio],
+      ['video', refs.video],
     ] as const) {
       for (const id of ids) {
         const row = check.get(id) as { kind: string } | undefined;

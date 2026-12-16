@@ -11,6 +11,13 @@
  *
  * Collections d'entités triées par identifiant : deux ajouts indépendants donnent le même
  * document quel que soit leur ordre (nécessaire à la réapplication sûre, §6.3).
+ *
+ * Extensions v3 (docs/plan-references-et-editeur.md, PR C1) : vitesse 0,5–2×, transition
+ * d'entrée d'un segment (chevauchement), réglages de couleur (clip et segment), vidéos en
+ * calques. Elles sont ABSENTES du document tant qu'elles ne sont pas utilisées : un document
+ * sans extension reste exactement un document v2 (`schemaVersion: 2`, même JSON, même
+ * empreinte), ce qui garde valides les journaux d'édition existants sans rien réécrire. Dès
+ * qu'une extension est utilisée, `schemaVersion` vaut 3 (`requiredSchemaVersion`).
  */
 import { z } from 'zod';
 import { CAPTION_ROLES } from '../captions';
@@ -24,7 +31,8 @@ import {
   RectSchema,
 } from '../project';
 
-export const PROJECT_SCHEMA_VERSION_V2 = 2;
+export const PROJECT_SCHEMA_VERSION_V2 = 2 as const;
+export const PROJECT_SCHEMA_VERSION_V3 = 3 as const;
 
 const ms = z.number().int().nonnegative();
 const id = z.string().min(1).max(100);
@@ -32,10 +40,59 @@ const unit = z.number().min(0).max(1);
 const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/u, 'couleur #RRGGBB attendue');
 
 /* ------------------------------------------------------------------ */
+/* Extensions v3 : transitions et couleur                              */
+/* ------------------------------------------------------------------ */
+
+/** Vitesse d'un segment source (v3) ; 1 = vitesse normale (seule valeur en v2). */
+export const MIN_SPEED_V3 = 0.5;
+export const MAX_SPEED_V3 = 2;
+
+export const TRANSITION_KINDS = ['crossfade', 'fade_black', 'slide_left', 'slide_up'] as const;
+export type TransitionKind = (typeof TRANSITION_KINDS)[number];
+export const MIN_TRANSITION_MS = 100;
+export const MAX_TRANSITION_MS = 2_000;
+
+/**
+ * Transition d'ENTRÉE d'un segment : il chevauche la fin du précédent pendant `durMs` (le clip
+ * raccourcit d'autant, voir `placeSegments`).
+ */
+export const TransitionSchema = z
+  .object({
+    kind: z.enum(TRANSITION_KINDS),
+    durMs: z.number().int().min(MIN_TRANSITION_MS).max(MAX_TRANSITION_MS),
+  })
+  .strict();
+export type Transition = z.infer<typeof TransitionSchema>;
+
+/**
+ * Réglages de couleur (filtre). Valeurs neutres : luminosité 0, contraste 1, saturation 1,
+ * température 0 (négatif = plus froid, positif = plus chaud).
+ */
+export const ColorAdjustSchema = z
+  .object({
+    brightness: z.number().min(-0.5).max(0.5),
+    contrast: z.number().min(0.5).max(1.5),
+    saturation: z.number().min(0).max(2),
+    temperature: z.number().min(-1).max(1),
+  })
+  .strict();
+export type ColorAdjust = z.infer<typeof ColorAdjustSchema>;
+export const NEUTRAL_COLOR: ColorAdjust = {
+  brightness: 0,
+  contrast: 1,
+  saturation: 1,
+  temperature: 0,
+};
+
+/* ------------------------------------------------------------------ */
 /* Segments                                                            */
 /* ------------------------------------------------------------------ */
 
-/** Vitesse ≠ 1 hors périmètre de l'étape 7 : refusée explicitement par le schéma. */
+/**
+ * Segments. Extensions v3 facultatives (absentes si inutilisées) : vitesse ≠ 1, transition
+ * d'entrée, couleur propre au segment (remplace celle du clip). Un vide n'a ni transition ni
+ * couleur : il ne montre que le fond.
+ */
 export const SegmentV2Schema = z.discriminatedUnion('kind', [
   z
     .object({
@@ -43,11 +100,20 @@ export const SegmentV2Schema = z.discriminatedUnion('kind', [
       kind: z.literal('source'),
       srcStartMs: ms,
       srcEndMs: ms,
-      speed: z.literal(1),
+      speed: z.number().min(MIN_SPEED_V3).max(MAX_SPEED_V3),
+      transitionIn: TransitionSchema.optional(),
+      color: ColorAdjustSchema.optional(),
     })
     .strict(),
   z
-    .object({ id, kind: z.literal('freeze'), srcAtMs: ms, editDurMs: z.number().int().positive() })
+    .object({
+      id,
+      kind: z.literal('freeze'),
+      srcAtMs: ms,
+      editDurMs: z.number().int().positive(),
+      transitionIn: TransitionSchema.optional(),
+      color: ColorAdjustSchema.optional(),
+    })
     .strict(),
   z.object({ id, kind: z.literal('gap'), editDurMs: z.number().int().positive() }).strict(),
 ]);
@@ -251,6 +317,26 @@ export type Overlay = z.infer<typeof OverlaySchema>;
 export const SfxSchema = z.object({ id, assetId, timing: TimingV2Schema, gainDb }).strict();
 export type Sfx = z.infer<typeof SfxSchema>;
 
+/**
+ * Vidéo importée en CALQUE (v3) : elle se superpose au montage (image dans l'image ou plein
+ * cadre), sans jamais s'insérer dans la séquence. `srcInMs` : instant de la vidéo importée
+ * affiché au début de sa plage. Son propre son, réglable (`gainDb`) ou coupé (`muted`).
+ */
+export const VideoOverlaySchema = z
+  .object({
+    id,
+    assetId,
+    timing: TimingV2Schema,
+    srcInMs: ms,
+    frame: RectSchema,
+    opacity: unit,
+    z: z.number().int().min(0).max(20),
+    gainDb,
+    muted: z.boolean(),
+  })
+  .strict();
+export type VideoOverlay = z.infer<typeof VideoOverlaySchema>;
+
 export const AutomationPointSchema = z.object({ srcMs: ms, gainDb }).strict();
 
 export const AudioTrackV2Schema = z
@@ -278,7 +364,11 @@ const sortedById = <T extends { id: string }>(a: readonly T[]) =>
 
 export const ClipProjectV2Schema = z
   .object({
-    schemaVersion: z.literal(PROJECT_SCHEMA_VERSION_V2),
+    /** 2 : aucune extension ; 3 : au moins une extension v3 (voir `requiredSchemaVersion`). */
+    schemaVersion: z.union([
+      z.literal(PROJECT_SCHEMA_VERSION_V2),
+      z.literal(PROJECT_SCHEMA_VERSION_V3),
+    ]),
     origin: z
       .object({
         proposalId: id,
@@ -345,6 +435,10 @@ export const ClipProjectV2Schema = z
       .strict(),
     effects: z.array(EffectV2Schema).max(50).refine(sortedById, 'tri par id'),
     overlays: z.array(OverlaySchema).max(50).refine(sortedById, 'tri par id'),
+    /** v3 : vidéos importées en calques (absent si aucune). */
+    videos: z.array(VideoOverlaySchema).min(1).max(20).refine(sortedById, 'tri par id').optional(),
+    /** v3 : couleur de tout le clip (absente : neutre). */
+    color: ColorAdjustSchema.optional(),
     audio: z
       .object({
         tracks: z.array(AudioTrackV2Schema).max(16),
@@ -362,5 +456,35 @@ export const ClipProjectV2Schema = z
       })
       .strict(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (d) => d.schemaVersion === requiredSchemaVersion(d),
+    'schemaVersion : 3 exactement quand une extension v3 est utilisée, 2 sinon',
+  );
 export type ClipProjectV2 = z.infer<typeof ClipProjectV2Schema>;
+
+/** Ce qui décide de la version (type indépendant du document : pas de référence circulaire). */
+interface VersionedParts {
+  segments: readonly SegmentV2[];
+  videos?: readonly unknown[] | undefined;
+  color?: unknown;
+}
+
+/** Le document utilise-t-il une extension v3 ? */
+export function usesV3(d: VersionedParts): boolean {
+  return (
+    d.videos !== undefined ||
+    d.color !== undefined ||
+    d.segments.some(
+      (s) =>
+        s.kind !== 'gap' &&
+        (s.transitionIn !== undefined ||
+          s.color !== undefined ||
+          (s.kind === 'source' && s.speed !== 1)),
+    )
+  );
+}
+
+/** Version exigée par le contenu : le moins possible, pour garder les empreintes v2. */
+export const requiredSchemaVersion = (d: VersionedParts): 2 | 3 =>
+  usesV3(d) ? PROJECT_SCHEMA_VERSION_V3 : PROJECT_SCHEMA_VERSION_V2;
