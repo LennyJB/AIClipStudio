@@ -91,16 +91,17 @@ test('glisser-déposer, déplacement et rognage d’un effet : une entrée par g
   await expect.poll(() => version(page)).toBe(v + 2);
   await expect.poll(async () => (await created.boundingBox())!.x).toBeGreaterThan(box.x + 40);
 
-  // Rognage de la fin : UNE entrée, l'élément raccourcit.
+  // Rognage du début (à l'intérieur de sa plage visible) : UNE entrée, l'élément raccourcit.
   box = (await created.boundingBox())!;
-  const handle = created.locator('.tl-handle.end');
+  const handle = created.locator('.tl-handle.start');
   const h = (await handle.boundingBox())!;
   await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
   await page.mouse.down();
-  for (let i = 1; i <= 5; i++) await page.mouse.move(h.x + h.width / 2 - i * 6, h.y + 10);
+  for (let i = 1; i <= 5; i++) await page.mouse.move(h.x + h.width / 2 + i * 6, h.y + 10);
   await page.mouse.up();
   await expect.poll(() => version(page)).toBe(v + 3);
-  await expect.poll(async () => (await created.boundingBox())!.width).toBeLessThan(box.width - 15);
+  await expect.poll(async () => (await created.boundingBox())!.x).toBeGreaterThan(box.x + 15);
+  expect((await created.boundingBox())!.width).toBeLessThan(box.width - 15);
 
   // Remise en état : l'effet ajouté est supprimé.
   await created.click();

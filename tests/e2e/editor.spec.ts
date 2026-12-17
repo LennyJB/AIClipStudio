@@ -522,8 +522,9 @@ test('panne de la vérification des autorisations pendant une lecture : son bloq
   await expect(page.getByTestId('audio-playing')).toContainText('pistes jouées : 0');
   await expect(page.getByTestId('audio-loaded')).toHaveText('0');
   // Sous-titre ajouté propre à ce test (indépendant des parcours précédents).
+  await page.getByTestId('tool-tab-texte').click();
   await page.getByTestId('manual-new').fill('Ajout pendant la panne');
-  await page.getByRole('button', { name: 'Ajouter à la tête de lecture' }).click();
+  await page.getByTestId('add-manual-caption').click();
   await expect(page.locator('.tl-caption.manual').first()).toBeVisible();
   const micCaptions = page.locator('.tl-caption.role-mic');
   expect(await micCaptions.count()).toBeGreaterThan(0);

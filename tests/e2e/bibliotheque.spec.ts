@@ -110,9 +110,9 @@ test('éditeur : mème de la bibliothèque — parité aperçu canvas / image ex
 }) => {
   await page.goto(`/#/editeur/${state().projectId}`);
   await expect(page.getByTestId('editor-version')).toContainText('enregistré');
-  await page.getByTestId('pick-image').locator('summary').click();
-  await page.getByTestId('pick-image').getByLabel('Ajouter comme mème').check();
-  await page.getByTestId('pick-image').getByTestId('library-pick').first().click();
+  // Onglet « Stickers » : les images de la bibliothèque y sont posées en mèmes.
+  await page.getByTestId('tool-tab-stickers').click();
+  await page.locator('.tool-body').getByTestId('library-pick').first().click();
   await expect(page.locator('.tl-overlay').filter({ hasText: 'Mème meme.png' })).toBeVisible();
   await expect(page.getByTestId('editor-version')).toContainText('enregistré');
 
@@ -139,8 +139,8 @@ test('éditeur : effet sonore ajouté, décodé par l’aperçu (pistes autoris�
 }) => {
   await page.goto(`/#/editeur/${state().projectId}`);
   await expect(page.getByTestId('editor-version')).toContainText('enregistré');
-  await page.getByTestId('pick-sound').locator('summary').click();
-  await page.getByTestId('pick-sound').getByTestId('library-pick').first().click();
+  await page.getByTestId('tool-tab-audio').click();
+  await page.locator('.tool-body').getByTestId('library-pick').first().click();
   await expect(page.getByTestId('tl-sfx')).toHaveCount(1);
   await expect(page.getByTestId('tl-sfx')).toContainText('boing.wav');
   await expect(page.getByTestId('sfx-loaded')).toHaveText('1');
