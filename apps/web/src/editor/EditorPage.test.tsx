@@ -141,7 +141,8 @@ describe('page de l’éditeur', () => {
   it('flou créatif : rangé dans « Effets », avec l’avertissement « pas une protection »', async () => {
     mount();
     await ready();
-    fireEvent.change(screen.getByTestId('effect-type'), { target: { value: 'blur_region' } });
+    fireEvent.click(screen.getByTestId('tool-tab-effets'));
+    expect(screen.getByTestId('add-effect-blur_region')).toBeTruthy();
     expect(
       screen.getByText('Le flou n’est pas une protection : utilisez une zone masquée.'),
     ).toBeTruthy();

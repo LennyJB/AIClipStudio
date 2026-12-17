@@ -686,6 +686,8 @@ export class ClipProjectService {
     const audio = this.exportAudio.decisionFor(rec);
     return {
       projectId,
+      /** Titre du clip (proposition) : affiché dans la barre de l'éditeur. */
+      title: this.proposals.getProposal(row.proposalId)?.title ?? null,
       version: h.version,
       hash: h.hash,
       document: h.doc,

@@ -851,70 +851,331 @@ ul.proposals > li {
 /* Éditeur (étape 7) — disposition de logiciel de montage               */
 /* ------------------------------------------------------------------ */
 .editor-page {
-  --inspector-w: 400px;
+  --inspector-w: 340px;
+  --tools-w: 320px;
+  --timeline-h: 300px;
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
   min-height: 100%;
   padding: 0.75rem 1rem 1rem;
 }
-.editor-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.35rem 0.25rem 0.6rem;
-  border-bottom: 1px solid var(--border);
+/* PR B : éditeur en 4 zones, ajusté à la fenêtre. */
+.editor-page.editor-b {
+  gap: 0;
+  padding: 0;
+  height: calc(100vh - var(--topbar-h));
+  min-height: 560px;
+  overflow: hidden;
 }
-.editor-header h2 {
+.editor-topbar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.4rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.editor-title {
   margin: 0;
-  font-size: 1rem;
+  font-size: 0.98rem;
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-format {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding: 0.1rem 0.4rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  color: var(--muted);
+}
+.editor-topbar-spacer {
+  flex: 1;
 }
 .editor-history {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  margin-left: auto;
+  gap: 0.3rem;
+  min-width: 0;
 }
-.editor-main {
+.editor-history button {
+  max-width: 22ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ed-menu {
+  position: relative;
+}
+.ed-menu > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  user-select: none;
+}
+.ed-menu > summary::-webkit-details-marker {
+  display: none;
+}
+.ed-menu > summary.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.ed-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  width: min(380px, 90vw);
+  max-height: 70vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  background: var(--card);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 35%);
+}
+.editor-shortcuts dl {
   display: grid;
-  grid-template-columns: minmax(320px, 1fr) 8px var(--inspector-w);
-  gap: 0;
-  align-items: stretch;
-  min-height: 420px;
-  /* Aperçu aussi haut que possible en laissant la barre d'outils et la timeline visibles. */
-  height: clamp(420px, calc(100vh - var(--topbar-h) - 380px), 1100px);
+  grid-template-columns: auto 1fr;
+  gap: 0.2rem 0.6rem;
+  margin: 0.4rem 0 0;
 }
-@media (max-width: 1100px) {
-  .editor-main {
-    grid-template-columns: minmax(0, 1fr);
-    height: auto;
-    gap: 0.75rem;
-  }
-  .editor-main .editor-splitter {
-    display: none;
-  }
-  .editor-main .editor-player {
-    height: min(70vh, 720px);
-  }
+.editor-shortcuts dt {
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+.editor-shortcuts dd {
+  margin: 0;
+}
+.editor-notices:empty {
+  display: none;
+}
+.editor-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.3rem 0.75rem;
+  flex-shrink: 0;
+  max-height: 30vh;
+  overflow: auto;
+}
+.editor-notices > * {
+  margin: 0;
+}
+.editor-workspace {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--tools-w) 6px minmax(260px, 1fr) 6px var(--inspector-w);
+  padding: 0.5rem 0.5rem 0;
+}
+.editor-workspace > * {
+  min-height: 0;
+  min-width: 0;
+}
+.editor-center {
+  display: flex;
+  min-height: 0;
+}
+.editor-center > .editor-player {
+  flex: 1;
+}
+.editor-center.drop-hover > .editor-player {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
+.editor-bottom {
+  height: var(--timeline-h);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0 0.5rem 0.5rem;
+  min-height: 0;
+}
+.editor-bottom > .timeline {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.editor-b .editor-toolbar {
+  padding: 0.3rem 0.5rem;
 }
 .editor-splitter {
-  cursor: col-resize;
   position: relative;
   touch-action: none;
+}
+.editor-splitter.vertical {
+  cursor: col-resize;
+}
+.editor-splitter.horizontal {
+  cursor: row-resize;
+  height: 6px;
+  flex-shrink: 0;
 }
 .editor-splitter::after {
   content: '';
   position: absolute;
-  inset: 0 3px;
+  inset: 0 2px;
   border-radius: 2px;
   background: transparent;
   transition: background var(--t-fast) var(--ease);
+}
+.editor-splitter.horizontal::after {
+  inset: 2px 0;
 }
 .editor-splitter:hover::after,
 .editor-splitter:focus-visible::after,
 .editor-splitter.dragging::after {
   background: var(--accent);
+}
+@media (max-width: 1100px) {
+  .editor-page.editor-b {
+    height: auto;
+    overflow: visible;
+  }
+  .editor-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+  }
+  .editor-workspace .editor-splitter,
+  .editor-splitter.horizontal {
+    display: none;
+  }
+  .editor-center > .editor-player {
+    height: min(70vh, 720px);
+  }
+  .editor-bottom {
+    height: auto;
+  }
+}
+/* Panneau d'outils (gauche). */
+.editor-tools {
+  display: grid;
+  grid-template-columns: 4.6rem 1fr;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.tool-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0.3rem;
+  background: var(--surface-2);
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+}
+.tool-tabs button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.1rem;
+  padding: 0.4rem 0.2rem;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: var(--radius-sm);
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+.tool-tabs button.active {
+  background: var(--card);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.tool-tab-icon {
+  font-size: 1.05rem;
+  line-height: 1;
+}
+.tool-body {
+  overflow: auto;
+  padding: 0.6rem 0.75rem;
+  min-width: 0;
+}
+.tool-body h3 {
+  margin: 0 0 0.4rem;
+  font-size: 0.95rem;
+}
+.tool-body h4 {
+  margin: 0.8rem 0 0.35rem;
+  font-size: 0.76rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.tool-body .library {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.tool-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.tool-chip {
+  cursor: grab;
+}
+.tool-chip:active {
+  cursor: grabbing;
+}
+.tool-cuts {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.lib-item[draggable='true'] {
+  cursor: grab;
+}
+/* Barre de progression sous l'aperçu. */
+.editor-progress {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  touch-action: none;
+  flex-shrink: 0;
+}
+.editor-progress-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 4px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.tl-marquee {
+  position: absolute;
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  pointer-events: none;
+  z-index: 5;
+}
+.tl-drop {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #ffd400;
+  pointer-events: none;
+  z-index: 5;
 }
 .editor-player {
   display: flex;
@@ -929,15 +1190,16 @@ ul.proposals > li {
 }
 .editor-stage {
   position: relative;
-  /* Le format (9:16) est donné par le lecteur : la largeur découle de la hauteur disponible. */
-  height: calc(100% - 3.25rem);
+  /* Le format (9:16) est donné par le lecteur : la largeur découle de la hauteur disponible,
+     ce qui reste après la barre de progression et les commandes (qui peuvent passer à la ligne). */
+  flex: 1 1 0;
+  min-height: 0;
   width: auto;
   max-width: 100%;
+  align-self: center;
   background: #000;
   border-radius: var(--radius-sm);
   overflow: hidden;
-  margin: 0 auto;
-  flex-shrink: 0;
 }
 .editor-stage canvas {
   display: block;

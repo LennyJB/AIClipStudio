@@ -23,6 +23,8 @@ export interface HistoryTops {
 
 export interface EditorDocument {
   projectId: string;
+  /** Titre du clip (absent : serveur plus ancien ou proposition introuvable). */
+  title?: string | null;
   version: number;
   hash: string;
   document: ClipProjectV2;

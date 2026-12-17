@@ -106,6 +106,7 @@ describe('éditeur v3 : vitesse, transitions, couleur', () => {
   it('couleur du clip puis couleur propre à un passage (geste au relâchement)', async () => {
     const server = mount(threeSegments());
     await ready();
+    fireEvent.click(screen.getByTestId('tool-tab-filtres'));
     const sat = screen.getByTestId('clip-color-saturation');
     fireEvent.change(sat, { target: { value: '1.5' } });
     expect(server.entries).toHaveLength(0); // rien tant que le curseur n'est pas relâché

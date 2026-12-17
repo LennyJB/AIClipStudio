@@ -12,7 +12,6 @@ import { useState } from 'react';
 import {
   CAPTION_FONTS,
   EFFECT_CATALOG,
-  EFFECT_TYPES_V2,
   editToSource,
   MAX_SPEED_V3,
   MAX_TRANSITION_MS,
@@ -26,28 +25,19 @@ import {
   type ColorAdjust,
   type ClipProjectV2,
   type EditMs,
-  type EffectTypeV2,
   type Layer,
   type Mask,
 } from '@acs/timeline';
 import type { EditorDocument, EditorTexts, ThumbnailLayout } from '../api';
 import { CropPicker } from './CropPicker';
-import { LibraryPanel } from '../../library/LibraryPanel';
-import { libraryApi as defaultLibraryApi, type LibraryApi } from '../../library/api';
+import type { LibraryApi } from '../../library/api';
 import type { LibraryState } from '../../library/useLibrary';
 import {
-  addEffect,
-  addImageOverlay,
-  addVideoOverlay,
-  setClipColor,
   setSegmentColor,
   setSpeed,
   setTransition,
   setVideoOverlay,
   TRANSITION_LABELS,
-  addSfx,
-  addManualCaption,
-  addTextOverlay,
   addTimedMask,
   deleteSegment,
   layersFromPreset,
@@ -59,12 +49,15 @@ import {
   type Gesture,
 } from '../actions';
 import type { Selection } from '../ui-store';
+import { deleteItems, duplicateItems, restackItems, toItemRef, type ItemRef } from '../items';
 
 interface Props {
   doc: ClipProjectV2;
   server: EditorDocument;
   texts: EditorTexts | null;
   selection: Selection | null;
+  /** Multi-sélection (timeline) : plusieurs éléments ⇒ actions groupées. */
+  multi?: Selection[] | undefined;
   playheadMs: number;
   editable: boolean;
   uuid: () => string;
@@ -103,14 +96,18 @@ export function newCamLayer(id: string, z: number): Layer {
   };
 }
 
-const ROLE_LABELS: Record<string, string> = { mic: 'Micro', discord: 'Discord', mix: 'Tout' };
+export const ROLE_LABELS: Record<string, string> = {
+  mic: 'Micro',
+  discord: 'Discord',
+  mix: 'Tout',
+};
 const POSITIONS: Record<CaptionStyle['position'], string> = {
   bottom_safe: 'Bas (zone sûre)',
   middle: 'Milieu',
   top: 'Haut',
 };
 
-function Num(props: {
+export function Num(props: {
   label: string;
   value: number;
   min: number;
@@ -153,7 +150,7 @@ function Num(props: {
   );
 }
 
-function TextCommit(props: {
+export function TextCommit(props: {
   label: string;
   value: string;
   disabled: boolean;
@@ -186,8 +183,10 @@ function TextCommit(props: {
 
 export function Inspector(p: Props) {
   const s = p.selection;
+  const many = (p.multi?.length ?? 0) > 1;
   return (
     <aside className="editor-inspector" aria-label="Réglages">
+      {many && <MultiPanel {...p} />}
       {s?.kind === 'segment' && <SegmentPanel {...p} id={s.id} />}
       {s?.kind === 'caption' && <CaptionPanel {...p} id={s.id} />}
       {s?.kind === 'effect' && <EffectPanel {...p} id={s.id} />}
@@ -197,8 +196,73 @@ export function Inspector(p: Props) {
       {s?.kind === 'mask' && <MaskPanel {...p} id={s.id} />}
       {s?.kind === 'layer' && <LayerPanel {...p} id={s.id} />}
       {s?.kind === 'track' && <TrackPanel {...p} audioIndex={s.audioIndex} />}
-      <ProjectPanel {...p} />
+      {/* Rien de sélectionné, ou un calque de cadrage (sa liste fait partie du cadrage). */}
+      {(!s || s.kind === 'layer') && <ProjectPanel {...p} />}
     </aside>
+  );
+}
+
+/* ------------------------------ Multi-sélection ------------------------------ */
+
+/** Plusieurs éléments sélectionnés : actions groupées, chacune en UN lot. */
+function MultiPanel(p: Props) {
+  const refs = (p.multi ?? [])
+    .map((x) => toItemRef(p.doc, x))
+    .filter((x): x is ItemRef => x !== null);
+  const others = (p.multi?.length ?? 0) - refs.length;
+  const run = (f: () => Gesture) => {
+    try {
+      p.onGesture(f());
+    } catch (err) {
+      p.onGesture({ ops: [], summary: err instanceof Error ? err.message : String(err) });
+    }
+  };
+  return (
+    <section className="insp-section" aria-label="Sélection multiple" data-testid="multi-panel">
+      <h3>{p.multi?.length} éléments sélectionnés</h3>
+      <p className="small muted">
+        Glissez l’un d’eux dans la timeline pour les déplacer ensemble. Maj ou Ctrl + clic ajoute ou
+        retire un élément.
+        {others > 0 &&
+          ` ${others} élément(s) (segments, sous-titres transcrits…) ne bougent pas en groupe.`}
+      </p>
+      <p className="insp-actions">
+        <button
+          type="button"
+          disabled={!p.editable || !refs.length}
+          onClick={() => {
+            run(() => duplicateItems(p.doc, refs, p.uuid).gesture);
+          }}
+        >
+          Dupliquer (Ctrl+D)
+        </button>
+        <button
+          type="button"
+          disabled={!p.editable || !refs.some((r) => r.kind === 'overlay' || r.kind === 'video')}
+          onClick={() => run(() => restackItems(p.doc, refs, 1))}
+        >
+          Avancer (Alt+↑)
+        </button>
+        <button
+          type="button"
+          disabled={!p.editable || !refs.some((r) => r.kind === 'overlay' || r.kind === 'video')}
+          onClick={() => run(() => restackItems(p.doc, refs, -1))}
+        >
+          Reculer (Alt+↓)
+        </button>
+        <button
+          type="button"
+          disabled={!p.editable || !refs.length}
+          data-testid="multi-delete"
+          onClick={() => {
+            run(() => deleteItems(p.doc, refs));
+            p.onSelect(null);
+          }}
+        >
+          Supprimer (Suppr)
+        </button>
+      </p>
+    </section>
   );
 }
 
@@ -351,7 +415,11 @@ function SegmentPanel(p: Props & { id: string }) {
 /** Vitesses proposées (le champ accepte toute valeur de 0,5 à 2). */
 const SPEED_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 
-function SpeedField(props: { value: number; disabled: boolean; onCommit: (v: number) => void }) {
+export function SpeedField(props: {
+  value: number;
+  disabled: boolean;
+  onCommit: (v: number) => void;
+}) {
   return (
     <fieldset className="insp-speed" data-testid="insp-speed">
       <legend>Vitesse</legend>
@@ -386,7 +454,7 @@ function SpeedField(props: { value: number; disabled: boolean; onCommit: (v: num
 }
 
 /** Transition d'ENTRÉE du passage (chevauche la fin du précédent ; le clip raccourcit d'autant). */
-function TransitionFields(p: Props & { index: number }) {
+export function TransitionFields(p: Props & { index: number }) {
   const seg = p.doc.segments[p.index]!;
   const prev = p.doc.segments[p.index - 1];
   if (seg.kind === 'gap') return null;
@@ -463,7 +531,7 @@ const COLOR_FIELDS: { key: keyof ColorAdjust; label: string; min: number; max: n
 ];
 
 /** Réglages de couleur : un geste par réglage relâché (curseur) ou validé (champ). */
-function ColorFields(props: {
+export function ColorFields(props: {
   value: ColorAdjust;
   disabled: boolean;
   testPrefix: string;
@@ -508,7 +576,7 @@ function ColorFields(props: {
 
 type StylePatch = { [K in keyof CaptionStyle]?: CaptionStyle[K] | undefined };
 
-function StyleFields(props: {
+export function StyleFields(props: {
   style: StylePatch | null;
   base: CaptionStyle;
   disabled: boolean;
@@ -1551,10 +1619,6 @@ function ProjectPanel(p: Props) {
     width: p.server.recording.width ?? 1920,
     height: p.server.recording.height ?? 1080,
   };
-  const [effectType, setEffectType] = useState<EffectTypeV2>('zoom');
-  const [manualText, setManualText] = useState('');
-  const [overlayText, setOverlayText] = useState('');
-  const [asMeme, setAsMeme] = useState(false);
   const run = (f: () => Gesture) => {
     try {
       p.onGesture(f());
@@ -1562,28 +1626,13 @@ function ProjectPanel(p: Props) {
       p.onGesture({ ops: [], summary: err instanceof Error ? err.message : String(err) });
     }
   };
-  const visual = EFFECT_TYPES_V2.filter((t) => EFFECT_CATALOG[t].category === 'visual');
-  const audio = EFFECT_TYPES_V2.filter((t) => EFFECT_CATALOG[t].category === 'audio');
   return (
     <section className="insp-section" aria-label="Projet">
       <h3>Projet</h3>
-      <label className="insp-field">
-        Mode{' '}
-        <select
-          value={d.mode}
-          disabled={!p.editable}
-          onChange={(e) =>
-            p.onGesture({
-              ops: [{ type: 'setMode', mode: e.target.value as 'fidele' | 'enrichi' }],
-              summary: `mode ${e.target.value}`,
-            })
-          }
-        >
-          <option value="fidele">Fidèle</option>
-          <option value="enrichi">Enrichi</option>
-        </select>
-      </label>
-
+      <p className="small muted">
+        Rien n’est sélectionné : réglages du cadrage et des zones masquées. Les outils (médias,
+        texte, effets, transitions, filtres…) sont dans le panneau de gauche.
+      </p>
       <h4>Cadrage</h4>
       <label className="insp-field">
         Disposition{' '}
@@ -1678,270 +1727,6 @@ function ProjectPanel(p: Props) {
       >
         Ajouter une zone masquée temporelle
       </button>
-
-      <h4>Sous-titres</h4>
-      <label className="insp-field">
-        <input
-          type="checkbox"
-          checked={d.captions.enabled}
-          disabled={!p.editable}
-          onChange={(e) =>
-            p.onGesture({
-              ops: [{ type: 'setCaptionsConfig', enabled: e.target.checked }],
-              summary: e.target.checked ? 'sous-titres activés' : 'sous-titres désactivés',
-            })
-          }
-        />{' '}
-        Sous-titres
-      </label>
-      {(['mic', 'discord', 'mix'] as const).map((r) => {
-        const ok = p.server.audio.captionRoles.includes(r);
-        const on = d.captions.sources.includes(r);
-        return (
-          <label key={r} className="insp-field">
-            <input
-              type="checkbox"
-              checked={on}
-              disabled={!p.editable || (!ok && !on)}
-              onChange={(e) =>
-                p.onGesture({
-                  ops: [
-                    {
-                      type: 'setCaptionsConfig',
-                      sources: e.target.checked
-                        ? [...d.captions.sources, r]
-                        : d.captions.sources.filter((x) => x !== r),
-                    },
-                  ],
-                  summary: `sous-titres ${ROLE_LABELS[r]}`,
-                })
-              }
-            />{' '}
-            {ROLE_LABELS[r]} {!ok && <span className="small muted">(non autorisé)</span>}
-          </label>
-        );
-      })}
-      <StyleFields
-        style={null}
-        base={d.captions.style}
-        disabled={!p.editable}
-        onChange={(style) =>
-          style &&
-          p.onGesture({
-            ops: [{ type: 'setCaptionsConfig', style }],
-            summary: 'style des sous-titres',
-          })
-        }
-      />
-      <p className="insp-actions">
-        <input
-          type="text"
-          placeholder="Sous-titre à ajouter"
-          value={manualText}
-          maxLength={200}
-          disabled={!p.editable}
-          onChange={(e) => setManualText(e.target.value)}
-          data-testid="manual-new"
-        />
-        <button
-          type="button"
-          disabled={!p.editable || !manualText.trim()}
-          onClick={() => {
-            run(() => addManualCaption(d, p.playheadMs, manualText.trim(), p.uuid));
-            setManualText('');
-          }}
-        >
-          Ajouter à la tête de lecture
-        </button>
-      </p>
-
-      <h4>Effets</h4>
-      <p className="insp-actions">
-        <select
-          value={effectType}
-          disabled={!p.editable}
-          onChange={(e) => setEffectType(e.target.value as EffectTypeV2)}
-          data-testid="effect-type"
-        >
-          <optgroup label="Visuels">
-            {visual.map((t) => (
-              <option key={t} value={t}>
-                {EFFECT_CATALOG[t].label}
-              </option>
-            ))}
-          </optgroup>
-          <optgroup label="Son">
-            {audio.map((t) => (
-              <option key={t} value={t}>
-                {EFFECT_CATALOG[t].label}
-              </option>
-            ))}
-          </optgroup>
-        </select>
-        <button
-          type="button"
-          disabled={!p.editable}
-          onClick={() => run(() => addEffect(d, effectType, p.playheadMs, p.uuid))}
-        >
-          Ajouter l’effet
-        </button>
-      </p>
-      {EFFECT_CATALOG[effectType].hint && (
-        <p className="warning small">{EFFECT_CATALOG[effectType].hint}</p>
-      )}
-
-      <h4>Calques</h4>
-      <p className="insp-actions">
-        <input
-          type="text"
-          placeholder="Texte du calque"
-          value={overlayText}
-          maxLength={120}
-          disabled={!p.editable}
-          onChange={(e) => setOverlayText(e.target.value)}
-        />
-        <button
-          type="button"
-          disabled={!p.editable || !overlayText.trim()}
-          onClick={() => {
-            run(() => addTextOverlay(d, p.playheadMs, overlayText.trim(), p.uuid));
-            setOverlayText('');
-          }}
-        >
-          Ajouter un calque texte
-        </button>
-      </p>
-      <details className="insp-library" data-testid="pick-image">
-        <summary>Image ou mème de la bibliothèque…</summary>
-        <label className="insp-field">
-          <input type="checkbox" checked={asMeme} onChange={(e) => setAsMeme(e.target.checked)} />{' '}
-          Ajouter comme mème
-        </label>
-        <LibraryPanel
-          api={p.libraryApi ?? defaultLibraryApi}
-          kind="image"
-          title="Images"
-          onPick={(a) =>
-            p.editable &&
-            run(() => addImageOverlay(d, p.playheadMs, a, asMeme ? 'meme' : 'image', p.uuid))
-          }
-        />
-      </details>
-
-      <h4>Vidéos en calques</h4>
-      <details className="insp-library" data-testid="pick-video">
-        <summary>Vidéo de la bibliothèque…</summary>
-        <p className="small muted">
-          Posée par-dessus le clip, à la tête de lecture (jamais insérée dans la séquence).
-        </p>
-        <LibraryPanel
-          api={p.libraryApi ?? defaultLibraryApi}
-          kind="video"
-          title="Vidéos"
-          onPick={(a) => p.editable && run(() => addVideoOverlay(d, p.playheadMs, a, p.uuid))}
-        />
-      </details>
-      {(d.videos?.length ?? 0) > 0 && (
-        <ul className="small">
-          {d.videos!.map((x) => (
-            <li key={x.id}>
-              <button type="button" onClick={() => p.onSelect({ kind: 'video', id: x.id })}>
-                {p.library?.assets?.find((a) => a.id === x.assetId)?.displayName ?? 'Vidéo'}
-                {x.muted ? ' (son coupé)' : ''}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <h4>Couleur du clip</h4>
-      <details className="insp-color" data-testid="clip-color">
-        <summary>
-          {d.color ? 'Réglée' : 'Neutre'} — luminosité, contraste, saturation, température
-        </summary>
-        <ColorFields
-          value={d.color ?? NEUTRAL_COLOR}
-          disabled={!p.editable}
-          testPrefix="clip-color"
-          onCommit={(c) =>
-            p.onGesture(
-              setClipColor(
-                c.brightness === 0 && c.contrast === 1 && c.saturation === 1 && c.temperature === 0
-                  ? null
-                  : c,
-              ),
-            )
-          }
-        />
-        <p className="small muted">
-          S’applique à tous les passages, sauf ceux qui ont leur propre couleur.
-        </p>
-      </details>
-
-      <h4>Effets sonores</h4>
-      <details className="insp-library" data-testid="pick-sound">
-        <summary>Son de la bibliothèque…</summary>
-        <LibraryPanel
-          api={p.libraryApi ?? defaultLibraryApi}
-          kind="audio"
-          title="Sons"
-          onPick={(a) => p.editable && run(() => addSfx(d, p.playheadMs, a, p.uuid))}
-        />
-      </details>
-      {d.audio.sfx.length > 0 && (
-        <ul className="small">
-          {d.audio.sfx.map((x) => (
-            <li key={x.id}>
-              <button type="button" onClick={() => p.onSelect({ kind: 'sfx', id: x.id })}>
-                {p.library?.assets?.find((a) => a.id === x.assetId)?.displayName ?? 'Son'} (
-                {x.gainDb} dB)
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <h4>Son</h4>
-      <label className="insp-field">
-        <input
-          type="checkbox"
-          checked={d.audio.silent}
-          disabled={!p.editable}
-          onChange={(e) =>
-            p.onGesture({
-              ops: [{ type: 'setAudioConfig', silent: e.target.checked }],
-              summary: e.target.checked ? 'export sans son' : 'export avec son',
-            })
-          }
-        />{' '}
-        Export sans son
-      </label>
-      <label className="insp-field">
-        <input
-          type="checkbox"
-          checked={d.audio.loudnorm.enabled}
-          disabled={!p.editable}
-          onChange={(e) =>
-            p.onGesture({
-              ops: [{ type: 'setAudioConfig', loudnorm: e.target.checked }],
-              summary: 'normalisation du volume',
-            })
-          }
-        />{' '}
-        Normalisation (−14 LUFS, export seulement)
-      </label>
-      <ul className="small">
-        {d.audio.tracks.map((t) => (
-          <li key={t.audioIndex}>
-            <button
-              type="button"
-              onClick={() => p.onSelect({ kind: 'track', audioIndex: t.audioIndex })}
-            >
-              Piste {ROLE_LABELS[t.role] ?? t.role}
-            </button>
-          </li>
-        ))}
-      </ul>
     </section>
   );
 }

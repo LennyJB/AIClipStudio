@@ -1,81 +1,108 @@
 /**
- * Séparateur redimensionnable entre l'aperçu et l'inspecteur : glisser à la souris, ou flèches
- * gauche/droite au clavier (Début/Fin pour les bornes). Largeur mémorisée dans ce navigateur.
+ * Séparateurs redimensionnables de l'éditeur (PR B) : panneau d'outils (gauche), inspecteur
+ * (droite) et timeline (bas). Glisser à la souris, ou flèches au clavier (Début / Fin pour les
+ * bornes, double-clic : taille par défaut). Tailles mémorisées dans ce navigateur.
  */
-import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { usePersistentState } from '../ui/components';
 
-export const INSPECTOR_MIN = 300;
-export const INSPECTOR_MAX = 760;
-/** Largeur minimale laissée à l'aperçu. */
-const PLAYER_MIN = 360;
+export interface PanelBounds {
+  min: number;
+  max: number;
+  initial: number;
+}
+
+export const PANELS = {
+  left: { min: 220, max: 560, initial: 320 },
+  right: { min: 260, max: 640, initial: 340 },
+  bottom: { min: 160, max: 720, initial: 300 },
+} as const satisfies Record<string, PanelBounds>;
+
 const STEP = 24;
 
-export function useInspectorWidth() {
-  const [width, setWidth] = usePersistentState('acs.inspectorWidth', 420);
-  const style = { '--inspector-w': `${width}px` } as CSSProperties;
-  return { width, setWidth, style };
+export const clampPanel = (v: number, b: PanelBounds) =>
+  Math.round(Math.max(b.min, Math.min(b.max, v)));
+
+/** Tailles des trois panneaux (pixels), mémorisées. */
+export function usePanelSizes() {
+  const [left, setLeft] = usePersistentState<number>('acs.editor.left', PANELS.left.initial);
+  const [right, setRight] = usePersistentState<number>('acs.editor.right', PANELS.right.initial);
+  const [bottom, setBottom] = usePersistentState<number>(
+    'acs.editor.bottom',
+    PANELS.bottom.initial,
+  );
+  const style = {
+    '--tools-w': `${clampPanel(left, PANELS.left)}px`,
+    '--inspector-w': `${clampPanel(right, PANELS.right)}px`,
+    '--timeline-h': `${clampPanel(bottom, PANELS.bottom)}px`,
+  } as CSSProperties;
+  return { left, setLeft, right, setRight, bottom, setBottom, style };
 }
 
-export function clampInspector(w: number, container: number | null): number {
-  const max = container ? Math.min(INSPECTOR_MAX, container - PLAYER_MIN) : INSPECTOR_MAX;
-  return Math.round(Math.max(INSPECTOR_MIN, Math.min(Math.max(INSPECTOR_MIN, max), w)));
-}
-
-export function Splitter({ width, onChange }: { width: number; onChange: (w: number) => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState(false);
-  const container = () => ref.current?.parentElement?.getBoundingClientRect() ?? null;
+/**
+ * Séparateur. `axis` x : largeur d'un panneau latéral ; y : hauteur de la timeline. `sign` : +1
+ * si glisser vers la droite (ou le bas) AGRANDIT le panneau, −1 sinon.
+ */
+export function Splitter(props: {
+  axis: 'x' | 'y';
+  sign: 1 | -1;
+  value: number;
+  bounds: PanelBounds;
+  onChange: (v: number) => void;
+  label: string;
+  testId?: string;
+}) {
+  const { axis, sign, value, bounds, onChange } = props;
+  const [drag, setDrag] = useState<{ p0: number; v0: number } | null>(null);
+  const pos = (e: PointerEvent) => (axis === 'x' ? e.clientX : e.clientY);
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setDragging(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    setDrag({ p0: pos(e), v0: value });
   };
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (!dragging) return;
-    const box = container();
-    if (!box) return;
-    onChange(clampInspector(box.right - e.clientX, box.width));
+    if (!drag) return;
+    onChange(clampPanel(drag.v0 + sign * (pos(e) - drag.p0), bounds));
   };
   const stop = (e: PointerEvent<HTMLDivElement>) => {
-    if (!dragging) return;
-    e.currentTarget.releasePointerCapture(e.pointerId);
-    setDragging(false);
+    if (!drag) return;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    setDrag(null);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const box = container();
-    const deltas: Record<string, number> = { ArrowLeft: STEP, ArrowRight: -STEP };
+    const fwd = axis === 'x' ? 'ArrowRight' : 'ArrowDown';
+    const back = axis === 'x' ? 'ArrowLeft' : 'ArrowUp';
     let next: number | null = null;
-    if (e.key in deltas) next = width + deltas[e.key]!;
-    else if (e.key === 'Home') next = INSPECTOR_MIN;
-    else if (e.key === 'End') next = INSPECTOR_MAX;
+    if (e.key === fwd) next = value + sign * STEP;
+    else if (e.key === back) next = value - sign * STEP;
+    else if (e.key === 'Home') next = bounds.min;
+    else if (e.key === 'End') next = bounds.max;
     if (next === null) return;
     // Les flèches ne déplacent pas la tête de lecture tant que le séparateur a le focus.
     e.preventDefault();
     e.stopPropagation();
-    onChange(clampInspector(next, box?.width ?? null));
+    onChange(clampPanel(next, bounds));
   };
 
   return (
     <div
-      ref={ref}
-      className={`editor-splitter${dragging ? ' dragging' : ''}`}
+      className={`editor-splitter ${axis === 'x' ? 'vertical' : 'horizontal'}${drag ? ' dragging' : ''}`}
       role="separator"
-      aria-orientation="vertical"
-      aria-label="Largeur de l’inspecteur"
-      aria-valuemin={INSPECTOR_MIN}
-      aria-valuemax={INSPECTOR_MAX}
-      aria-valuenow={width}
+      aria-orientation={axis === 'x' ? 'vertical' : 'horizontal'}
+      aria-label={props.label}
+      aria-valuemin={bounds.min}
+      aria-valuemax={bounds.max}
+      aria-valuenow={clampPanel(value, bounds)}
       tabIndex={0}
-      title="Glisser pour redimensionner l’inspecteur (flèches au clavier)"
+      title={`${props.label} : glisser pour redimensionner (flèches au clavier, double-clic : taille par défaut)`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={stop}
       onPointerCancel={stop}
       onKeyDown={onKeyDown}
-      onDoubleClick={() => onChange(clampInspector(420, container()?.width ?? null))}
-      data-testid="editor-splitter"
+      onDoubleClick={() => onChange(bounds.initial)}
+      data-testid={props.testId}
     />
   );
 }

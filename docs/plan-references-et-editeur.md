@@ -76,7 +76,10 @@ le stockage d'AI Clip Studio, avec progression, contrôle de taille et d'espace 
 brute devient facultative : associable plus tard, réductible à un extrait, retirable.
 Migration 16. Détails : `docs/style-de-montage.md`.
 
-### PR B — Éditeur en 4 zones (sans changer le document)
+### PR B — Éditeur en 4 zones (sans changer le document) — réalisée
+
+Réalisée en une seule PR (choix du créateur), après la PR C : les onglets Transitions et Filtres
+sont donc présents. Détails : `docs/architecture.md` §27.
 
 - **Barre supérieure** : nom du projet, retour aux projets, annuler/rétablir, version et état de sauvegarde, paramètres du projet (mode, normalisation), format affiché (9:16, seul format rendu), bouton « Exporter » visible (rendu existant).
 - **Panneau gauche à onglets**, chaque onglet branché sur une fonction réelle :
