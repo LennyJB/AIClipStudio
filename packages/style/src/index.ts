@@ -7,3 +7,4 @@ export * from './catalog';
 export * from './features';
 export * from './observe';
 export * from './apply';
+export * from './vision';

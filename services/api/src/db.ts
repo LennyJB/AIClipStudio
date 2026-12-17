@@ -1311,6 +1311,39 @@ export const MIGRATIONS: readonly Migration[] = [
       BEGIN SELECT RAISE(ABORT, 'media_assets : fichier d’un média immuable'); END;
     `,
   },
+  {
+    version: 20,
+    name: 'style_reference_vision',
+    sql: `
+      -- Analyse visuelle d'une référence par Claude (PR D) : une ligne par appel, accordé
+      -- EXPLICITEMENT par le créateur (plafond confirmé, images vues). Conservée pour la
+      -- traçabilité des dépenses ; supprimée avec sa référence. Le résultat ne contient que des
+      -- valeurs mesurées (aucun texte des sous-titres, aucune image).
+      CREATE TABLE style_reference_vision (
+        id                TEXT PRIMARY KEY,
+        reference_id      TEXT NOT NULL REFERENCES style_references(id) ON DELETE CASCADE,
+        request_id        TEXT NOT NULL UNIQUE,
+        status            TEXT NOT NULL
+                            CHECK (status IN ('queued','running','succeeded','failed')),
+        model             TEXT NOT NULL,
+        prompt_version    TEXT NOT NULL,
+        pricing_version   TEXT NOT NULL,
+        frames            INTEGER NOT NULL CHECK (frames BETWEEN 2 AND 12),
+        estimate_usd      REAL NOT NULL CHECK (estimate_usd >= 0),
+        accepted_max_usd  REAL NOT NULL CHECK (accepted_max_usd > 0),
+        cost_usd          REAL CHECK (cost_usd IS NULL OR cost_usd >= 0),
+        usage_json        TEXT CHECK (usage_json IS NULL OR json_valid(usage_json)),
+        result_json       TEXT CHECK (result_json IS NULL OR json_valid(result_json)),
+        error_code        TEXT,
+        error_message     TEXT CHECK (error_message IS NULL OR length(error_message) <= 500),
+        created_at        TEXT NOT NULL DEFAULT (${NOW}),
+        finished_at       TEXT,
+        CHECK (status <> 'succeeded' OR (result_json IS NOT NULL AND cost_usd IS NOT NULL)),
+        CHECK (cost_usd IS NULL OR cost_usd <= accepted_max_usd * 1.5)
+      );
+      CREATE INDEX style_reference_vision_ref ON style_reference_vision(reference_id, created_at);
+    `,
+  },
 ];
 
 export function openDatabase(

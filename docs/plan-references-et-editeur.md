@@ -177,7 +177,13 @@ vidéos (C2).
   - timeline : piste « Vidéos », zone de chevauchement des transitions, badge de vitesse.
   - Les onglets dédiés (Transitions, Filtres) arrivent avec l'éditeur en 4 zones (PR B).
 
-### PR D — Analyse visuelle des références (voie retenue : Claude vision, sur accord)
+### PR D — Analyse visuelle des références (voie retenue : Claude vision, sur accord) — réalisée
+
+Réalisée : bouton « Analyse visuelle (Claude, payante) » sur chaque référence. Estimation locale
+(images exactes affichées, coût estimé et coût maximal garanti), accord explicite (case à cocher et
+plafond accepté), un seul appel, réponse validée par un schéma strict, coût réel enregistré,
+images effacées. Mesure : sous-titres (présence, position, taille, couleurs, majuscules, lignes),
+disposition et facecam. Détails : `docs/architecture.md` §28.
 
 Pour mesurer sous-titres, zooms, facecam et effets d'une référence, il faut lire l'image. Deux voies sont possibles.
 

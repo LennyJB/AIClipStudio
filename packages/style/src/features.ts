@@ -9,7 +9,13 @@
  *    jamais remplacée ; un profil validé n'est jamais modifié (le brouillon doit être validé).
  */
 import { z } from 'zod';
-import { FEATURE_KEYS, STYLE_FEATURES, type FeatureKey, type StyleSource } from './catalog';
+import {
+  FEATURE_KEYS,
+  STYLE_FEATURES,
+  STYLE_SOURCES,
+  type FeatureKey,
+  type StyleSource,
+} from './catalog';
 
 export type FeatureScalar = number | boolean | string;
 
@@ -60,7 +66,7 @@ const FeatureValueSchema = z
     value: z.union([z.number(), z.boolean(), z.string().max(40)]),
     origin: z.enum(['learned', 'manual']),
     samples: z.number().int().min(0),
-    sources: z.array(z.enum(['reference', 'pair', 'editor'])).max(3),
+    sources: z.array(z.enum(STYLE_SOURCES)).max(STYLE_SOURCES.length),
     spread: z.number().min(0).optional(),
   })
   .strict();

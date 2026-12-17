@@ -33,6 +33,7 @@ import {
   type StyleReference,
 } from './api';
 import { formatDuration, referenceFindings } from './summary';
+import { VisionPanel } from './VisionPanel';
 import { checkFile, formatBytes, formatTimecode, parseTimecode } from './upload';
 
 export const REFERENCE_STATUS: Record<
@@ -231,6 +232,7 @@ function ReferenceCard({
             ))}
           </details>
         )}
+        <VisionPanel referenceId={r.id} disabled={locked} catalog={catalog} />
       </div>
       <div className="ref-actions">
         {hasRaw && (

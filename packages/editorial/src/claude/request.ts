@@ -21,7 +21,8 @@ export interface RequestImage {
 }
 
 export interface ModelRequest {
-  stage: 'triage' | 'deep';
+  /** `style_vision` : analyse visuelle d'une référence de style (PR D). */
+  stage: 'triage' | 'deep' | 'style_vision';
   model: string;
   effort: Effort;
   maxTokens: number;

@@ -2,7 +2,7 @@
 import { getJson, send, type Job } from '../api';
 import { uploadFile, type UploadProgress } from './upload';
 
-export type StyleSource = 'reference' | 'pair' | 'editor';
+export type StyleSource = 'reference' | 'pair' | 'editor' | 'vision';
 export type Scalar = number | boolean | string;
 
 export interface FeatureDef {
@@ -123,6 +123,37 @@ export interface ProfileDetail {
 
 const rid = () => crypto.randomUUID();
 
+/** Analyse visuelle d'une référence (PR D) : estimation locale, affichée avant tout accord. */
+export interface VisionEstimate {
+  estimateId: string;
+  referenceId: string;
+  model: string;
+  pricingVersion: string;
+  frames: { label: string; atMs: number; width: number; height: number; sizeBytes: number }[];
+  inputTokens: number;
+  maxOutputTokens: number;
+  estimateUsd: number;
+  maxUsd: number;
+  limitUsd: number;
+  expiresAt: string;
+  claudeConfigured: boolean;
+}
+
+export interface VisionRun {
+  id: string;
+  referenceId: string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  model: string;
+  frames: number;
+  estimateUsd: number;
+  acceptedMaxUsd: number;
+  costUsd: number | null;
+  values: Record<string, Scalar> | null;
+  error: { code: string; message: string } | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
 /** Profil de style appliqué à un projet de clip (lecture seule dans l'éditeur). */
 export type ProjectStyle =
   | { applied: false }
@@ -164,6 +195,18 @@ export const styleApi = {
       send('POST', { requestId: rid(), version }),
     ),
   games: () => getJson<{ games: string[] }>('/api/games'),
+  visionEstimate: (id: string) =>
+    getJson<VisionEstimate>(`/api/style-references/${id}/vision/estimate`, send('POST', {})),
+  visionFrameUrl: (estimateId: string, label: string) =>
+    `/api/style-vision/${estimateId}/frames/${label}`,
+  /** Lance l'appel PAYANT : seulement après accord explicite (plafond et consentement). */
+  visionRun: (id: string, estimateId: string, acceptMaxUsd: number) =>
+    getJson<VisionRun>(
+      `/api/style-references/${id}/vision`,
+      send('POST', { requestId: rid(), estimateId, acceptMaxUsd, consent: true }),
+    ),
+  visionRuns: (id: string) =>
+    getJson<{ runs: VisionRun[]; totalSpentUsd: number }>(`/api/style-references/${id}/vision`),
   projectStyle: (projectId: string) =>
     getJson<ProjectStyle>(`/api/clip-projects/${encodeURIComponent(projectId)}/style`),
   references: () => getJson<{ references: StyleReference[] }>('/api/style-references'),

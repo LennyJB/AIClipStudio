@@ -182,6 +182,12 @@ export const EnvSchema = z.object({
    */
   STYLE_REFERENCE_MAX_MB: z.coerce.number().int().min(1).max(65536).default(8192),
   /**
+   * Analyse visuelle d'une référence (PR D, Claude, sur accord) : nombre d'images envoyées et
+   * plafond ABSOLU d'un appel en dollars (le créateur confirme un plafond au plus égal).
+   */
+  STYLE_VISION_FRAMES: z.coerce.number().int().min(2).max(12).default(6),
+  STYLE_VISION_MAX_USD: z.coerce.number().min(0.05).max(10).default(1),
+  /**
    * Éditeur (étape 7d) : origines EXACTES de l'interface autorisées à lire les médias de travail
    * (proxy non masqué, pistes de montage). Uniquement des origines `http:` locales (127.0.0.1,
    * localhost, [::1]) : toute autre valeur fait échouer le démarrage. Les en-têtes `Host`
@@ -317,7 +323,7 @@ export interface AppConfig {
     /** Vidéos (PR C2). */
     video: { maxBytes: number; maxDurationMs: number };
   };
-  styleReferences: { maxBytes: number };
+  styleReferences: { maxBytes: number; vision: { frames: number; maxUsd: number } };
   render: { finalCrf: number; x264Preset: string; previewHeight: number; probeBytes: number };
   clipWindow: { marginMs: number; gridMs: number };
   editor: {
@@ -445,7 +451,10 @@ export function loadConfig(env: NodeJS.ProcessEnv, rootDir: string = ROOT_DIR): 
         maxDurationMs: e.MEDIA_ASSET_MAX_VIDEO_SEC * 1000,
       },
     },
-    styleReferences: { maxBytes: e.STYLE_REFERENCE_MAX_MB * 1024 * 1024 },
+    styleReferences: {
+      maxBytes: e.STYLE_REFERENCE_MAX_MB * 1024 * 1024,
+      vision: { frames: e.STYLE_VISION_FRAMES, maxUsd: e.STYLE_VISION_MAX_USD },
+    },
     render: {
       finalCrf: e.RENDER_FINAL_CRF,
       x264Preset: e.RENDER_X264_PRESET,

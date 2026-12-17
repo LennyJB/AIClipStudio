@@ -31,6 +31,7 @@ const SOURCE_LABELS: Record<string, string> = {
   reference: 'référence',
   pair: 'paire brut/montage',
   editor: 'vos montages',
+  vision: 'analyse visuelle (Claude)',
 };
 
 const describe = (fv: FeatureValue | undefined) =>

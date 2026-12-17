@@ -50,7 +50,7 @@ describe('migration 19 : vidéos dans la bibliothèque', () => {
     insertImage(db);
     insertSound(db);
     const before = db.prepare('SELECT * FROM media_assets ORDER BY id').all();
-    expect(migrate(db, MIGRATIONS)).toEqual([19]);
+    expect(migrate(db, MIGRATIONS.slice(0, 19))).toEqual([19]);
     const after = db.prepare('SELECT * FROM media_assets ORDER BY id').all() as Record<
       string,
       unknown

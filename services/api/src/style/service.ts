@@ -378,12 +378,16 @@ export class StyleService {
     const p = this.profileRow(profileId);
     const observations: StyleObservation[] = [];
     const references: string[] = [];
-    for (const r of this.repo.referencesForProfile(profileId)) {
-      const o = r.analysis?.['observation'] as StyleObservation | undefined;
-      if (o) {
-        observations.push(o);
-        references.push(r.id);
-      }
+    // Analyse locale (références analysées) et analyse visuelle (dernière réussie, PR D).
+    for (const r of this.repo.allReferencesForProfile(profileId)) {
+      const o =
+        r.status === 'analyzed'
+          ? (r.analysis?.['observation'] as StyleObservation | undefined)
+          : undefined;
+      const v = this.visionObservation(r.id);
+      if (o) observations.push(o);
+      if (v) observations.push(v);
+      if (o || v) references.push(r.id);
     }
     const projects: string[] = [];
     const changedByCreator: Partial<Record<FeatureKey, number>> = {};
@@ -647,6 +651,17 @@ export class StyleService {
   /* ------------------------------ Références ------------------------------ */
 
   /** Ligne de la référence, chemins des copies gérées RÉSOLUS dans le stockage. */
+  /** Ligne d'une référence (chemins résolus) : service d'analyse visuelle (PR D). */
+  referenceFor(id: string): StyleReferenceRow {
+    return this.referenceRow(id);
+  }
+
+  /**
+   * Observation de la dernière analyse visuelle réussie d'une référence (PR D) : branchée par
+   * l'assemblage des services ; absente, aucune observation visuelle.
+   */
+  visionObservation: (referenceId: string) => StyleObservation | null = () => null;
+
   private referenceRow(id: string): StyleReferenceRow {
     const r = this.repo.reference(id);
     if (!r) throw new AppError('NOT_FOUND', 'Référence introuvable');

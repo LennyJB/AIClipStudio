@@ -12,11 +12,14 @@
  *  - `pair` : vidéo brute + sa version montée : en plus, alignement sonore des plans montés sur le
  *    brut (part conservée, coupes éditoriales distinguées des changements de scène du brut) ;
  *  - `editor` : décisions EXACTES du créateur dans l'éditeur (document de montage) : sous-titres,
- *    disposition facecam, zooms, effets visuels et sonores, calques, sonie, découpage.
+ *    disposition facecam, zooms, effets visuels et sonores, calques, sonie, découpage ;
+ *  - `vision` : quelques images d'une référence lues par Claude (PR D), SEULEMENT après accord
+ *    explicite et estimation du coût : présence, position, taille, couleurs et casse des
+ *    sous-titres, nombre de lignes, disposition et facecam. Jamais le texte lui-même.
  */
 import { CAPTION_FONTS, LAYOUT_PRESETS } from '@acs/timeline';
 
-export const STYLE_SOURCES = ['reference', 'pair', 'editor'] as const;
+export const STYLE_SOURCES = ['reference', 'pair', 'editor', 'vision'] as const;
 export type StyleSource = (typeof STYLE_SOURCES)[number];
 
 export type FeatureKind =
@@ -61,9 +64,11 @@ export const STYLE_GROUP_LABELS: Record<StyleGroup, string> = {
 };
 
 const NO_OCR =
-  'Non mesurable dans une vidéo de référence : aucune reconnaissance de texte (OCR) disponible. Appris depuis vos décisions dans l’éditeur, ou réglé à la main.';
+  'Non mesurable localement dans une vidéo de référence (aucune reconnaissance de texte). Appris depuis vos décisions dans l’éditeur, réglé à la main, ou lu par l’analyse visuelle d’une référence (Claude, payante, sur accord).';
 const NO_VISION =
-  'Non mesurable dans une vidéo de référence : aucune reconnaissance d’image (visage, zoom, effet) disponible. Appris depuis vos décisions dans l’éditeur, ou réglé à la main.';
+  'Non mesurable localement dans une vidéo de référence (aucune reconnaissance d’image). Appris depuis vos décisions dans l’éditeur, réglé à la main, ou lu par l’analyse visuelle d’une référence (Claude, payante, sur accord).';
+const NOT_SEEN =
+  'Non mesurable dans une vidéo de référence, même par l’analyse visuelle (quelques images fixes ne suffisent pas). Appris depuis vos décisions dans l’éditeur, ou réglé à la main.';
 
 const num = (min: number, max: number, unit: string, integer = false): FeatureKind => ({
   kind: 'number',
@@ -75,6 +80,8 @@ const num = (min: number, max: number, unit: string, integer = false): FeatureKi
 const ALL: readonly StyleSource[] = ['reference', 'pair', 'editor'];
 const VIDEO: readonly StyleSource[] = ['reference', 'pair'];
 const EDITOR: readonly StyleSource[] = ['editor'];
+/** Éditeur, ou analyse visuelle d'une référence (Claude, sur accord). */
+const EDITOR_VISION: readonly StyleSource[] = ['editor', 'vision'];
 
 export const STYLE_FEATURES = {
   // Rythme
@@ -135,7 +142,7 @@ export const STYLE_FEATURES = {
     group: 'sous_titres',
     label: 'Sous-titres affichés',
     type: { kind: 'boolean' },
-    measuredBy: EDITOR,
+    measuredBy: EDITOR_VISION,
     note: NO_OCR,
   },
   'sous_titres.font': {
@@ -143,27 +150,27 @@ export const STYLE_FEATURES = {
     label: 'Police',
     type: { kind: 'enum', options: CAPTION_FONTS },
     measuredBy: EDITOR,
-    note: NO_OCR,
+    note: NOT_SEEN,
   },
   'sous_titres.sizePx': {
     group: 'sous_titres',
     label: 'Taille',
     type: num(40, 120, 'px', true),
-    measuredBy: EDITOR,
+    measuredBy: EDITOR_VISION,
     note: NO_OCR,
   },
   'sous_titres.color': {
     group: 'sous_titres',
     label: 'Couleur',
     type: { kind: 'color' },
-    measuredBy: EDITOR,
+    measuredBy: EDITOR_VISION,
     note: NO_OCR,
   },
   'sous_titres.highlightColor': {
     group: 'sous_titres',
     label: 'Couleur du mot prononcé',
     type: { kind: 'color' },
-    measuredBy: EDITOR,
+    measuredBy: EDITOR_VISION,
     note: NO_OCR,
   },
   'sous_titres.outlinePx': {
@@ -171,20 +178,20 @@ export const STYLE_FEATURES = {
     label: 'Contour',
     type: num(0, 12, 'px', true),
     measuredBy: EDITOR,
-    note: NO_OCR,
+    note: NOT_SEEN,
   },
   'sous_titres.position': {
     group: 'sous_titres',
     label: 'Position',
     type: { kind: 'enum', options: ['top', 'middle', 'bottom_safe'] },
-    measuredBy: EDITOR,
+    measuredBy: EDITOR_VISION,
     note: NO_OCR,
   },
   'sous_titres.uppercase': {
     group: 'sous_titres',
     label: 'Majuscules',
     type: { kind: 'boolean' },
-    measuredBy: EDITOR,
+    measuredBy: EDITOR_VISION,
     note: NO_OCR,
   },
   'sous_titres.maxCharsPerLine': {
@@ -192,13 +199,13 @@ export const STYLE_FEATURES = {
     label: 'Caractères par ligne',
     type: num(16, 42, 'car.', true),
     measuredBy: EDITOR,
-    note: NO_OCR,
+    note: NOT_SEEN,
   },
   'sous_titres.maxLines': {
     group: 'sous_titres',
     label: 'Lignes',
     type: num(1, 2, 'lignes', true),
-    measuredBy: EDITOR,
+    measuredBy: EDITOR_VISION,
     note: NO_OCR,
   },
   'sous_titres.karaoke': {
@@ -206,35 +213,35 @@ export const STYLE_FEATURES = {
     label: 'Animation mot à mot (karaoké)',
     type: { kind: 'boolean' },
     measuredBy: EDITOR,
-    note: NO_OCR,
+    note: NOT_SEEN,
   },
   'sous_titres.emphasizePunchline': {
     group: 'sous_titres',
     label: 'Chute mise en valeur',
     type: { kind: 'boolean' },
     measuredBy: EDITOR,
-    note: NO_OCR,
+    note: NOT_SEEN,
   },
   // Cadrage et facecam
   'cadrage.layoutPreset': {
     group: 'cadrage',
     label: 'Disposition',
     type: { kind: 'enum', options: LAYOUT_PRESETS },
-    measuredBy: EDITOR,
+    measuredBy: EDITOR_VISION,
     note: NO_VISION,
   },
   'cadrage.facecamUsage': {
     group: 'cadrage',
     label: 'Part des clips avec facecam',
     type: num(0, 1, 'ratio'),
-    measuredBy: EDITOR,
+    measuredBy: EDITOR_VISION,
     note: NO_VISION,
   },
   'cadrage.facecamShare': {
     group: 'cadrage',
     label: 'Hauteur de la facecam',
     type: num(0.25, 0.45, 'ratio'),
-    measuredBy: EDITOR,
+    measuredBy: EDITOR_VISION,
     note: NO_VISION,
   },
   // Zooms

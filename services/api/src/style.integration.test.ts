@@ -315,8 +315,13 @@ describe.skipIf(!enabled)(
       expect(p.every((x: Json) => x.activeVersion === null && x.builtin)).toBe(true);
       const c = (await call('GET', '/api/style/catalog')).body;
       const font = c.features.find((f: Json) => f.key === 'sous_titres.font');
+      // La police ne se lit pas sur quelques images : jamais « apprise » d'une référence.
       expect(font.measuredBy).toEqual(['editor']);
-      expect(font.note).toMatch(/OCR/u);
+      expect(font.note).toMatch(/même par l’analyse visuelle/u);
+      // Position des sous-titres : lisible par l'analyse visuelle (Claude, sur accord, PR D).
+      const pos = c.features.find((f: Json) => f.key === 'sous_titres.position');
+      expect(pos.measuredBy).toEqual(['editor', 'vision']);
+      expect(pos.note).toMatch(/OCR|reconnaissance de texte/u);
       expect(c.features.find((f: Json) => f.key === 'audio.musicBed').measuredBy).toEqual([]);
     });
 
