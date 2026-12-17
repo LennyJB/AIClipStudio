@@ -18,6 +18,7 @@ import {
   resolveTiming,
   totalEditDuration,
   editToSource,
+  placeSegments,
   type EditMs,
   type GapPosition,
   type SourcePosition,
@@ -27,7 +28,14 @@ import {
 import { presetLayers, toPixelRect, type PixelRect, type PlacedLayer } from '../geometry';
 import type { CaptionRole } from '../captions';
 import { EFFECT_CATALOG, resolvedEffects } from './effects';
-import { segmentsV2, type ClipProjectV2, type EffectTypeV2, type TimingV2 } from './schema';
+import {
+  segmentsV2,
+  type ClipProjectV2,
+  type ColorAdjust,
+  type EffectTypeV2,
+  type TimingV2,
+  type TransitionKind,
+} from './schema';
 
 /** Fondu anti-clic à chaque raccord (aperçu ET export). */
 export const RACCORD_FADE_MS = 8;
@@ -105,6 +113,17 @@ export interface Scene {
   captionIds: string[];
   /** Calques graphiques visibles, du bas vers le haut. */
   overlayIds: string[];
+  /**
+   * Couleur (v3) de l'image source à cet instant : celle du segment, sinon celle du clip ; null si
+   * neutre ou absente (aucun filtre). Appliquée AVANT les aplats (ils restent noirs).
+   */
+  color: ColorAdjust | null;
+  /**
+   * Transition en cours (v3) : l'instant appartient au segment SORTANT (`position`, `layers`,
+   * `masks`, `color`) ; le segment ENTRANT est décrit ici, avec la progression du mélange (0 au
+   * début du chevauchement, vers 1 à la fin). null hors transition.
+   */
+  transition: SceneTransition | null;
   audio: {
     /** Faux pendant un arrêt sur image, un vide, ou un export sans son. */
     sourceAudible: boolean;
@@ -114,7 +133,68 @@ export interface Scene {
   };
 }
 
+/** Segment entrant d'une transition (v3). */
+export interface SceneTransition {
+  kind: TransitionKind;
+  /** Progression du mélange, dans [0, 1[. */
+  progress: number;
+  position: SourcePosition;
+  layers: PlacedLayer[];
+  masks: PixelRect[];
+  color: ColorAdjust | null;
+}
+
 const asTiming = (t: TimingV2): Timing => t as unknown as Timing;
+
+const isNeutral = (c: ColorAdjust) =>
+  c.brightness === 0 && c.contrast === 1 && c.saturation === 1 && c.temperature === 0;
+
+/** Couleur effective d'un segment : la sienne, sinon celle du clip ; null si neutre. */
+export function segmentColor(d: ClipProjectV2, segmentId: string): ColorAdjust | null {
+  const seg = d.segments.find((s) => s.id === segmentId);
+  if (!seg || seg.kind === 'gap') return null;
+  const c = seg.color ?? d.color;
+  return c && !isNeutral(c) ? c : null;
+}
+
+/**
+ * Segment ENTRANT d'une transition à l'instant `t` : le segment suivant le segment sortant, s'il
+ * a une transition d'entrée et a déjà commencé. Même règle que l'export (`xfade`).
+ */
+function incomingAt(
+  d: ClipProjectV2,
+  t: number,
+): { segmentId: string; position: SourcePosition; kind: TransitionKind; progress: number } | null {
+  const placed = placeSegments(segmentsV2(d.segments));
+  for (let k = 1; k < placed.length; k++) {
+    const p = placed[k]!;
+    const prev = placed[k - 1]!;
+    const seg = d.segments[k]!;
+    if (seg.kind === 'gap' || !seg.transitionIn) continue;
+    if (t < p.editStartMs || t >= prev.editEndMs) continue;
+    const overlap = prev.editEndMs - p.editStartMs;
+    if (overlap <= 0) continue;
+    const position: SourcePosition =
+      seg.kind === 'freeze'
+        ? { kind: 'source', srcMs: seg.srcAtMs as SourceMs, segmentId: seg.id, frozen: true }
+        : {
+            kind: 'source',
+            srcMs: Math.min(
+              seg.srcStartMs + Math.round((t - p.editStartMs) * seg.speed),
+              seg.srcEndMs - 1,
+            ) as SourceMs,
+            segmentId: seg.id,
+            frozen: false,
+          };
+    return {
+      segmentId: seg.id,
+      position,
+      kind: seg.transitionIn.kind,
+      progress: Math.min(0.999999, Math.max(0, (t - p.editStartMs) / overlap)),
+    };
+  }
+  return null;
+}
 
 /** L'élément est-il visible à `t` (temps montage) ? */
 function visibleAt(d: ClipProjectV2, timing: TimingV2, t: number): boolean {
@@ -289,6 +369,12 @@ export function sceneAt(d: ClipProjectV2, t: EditMs | number, o: SceneOptions): 
         )
         .map((s) => s.id);
 
+  const opaqueAt = (at: number) =>
+    d.masks
+      .filter((m) => m.mode === 'opaque' && maskActiveAt(m, at))
+      .map((m) => toPixelRect(m.rect, o.src.width, o.src.height));
+  const inc = inSource && t >= 0 && t < total ? incomingAt(d, t) : null;
+
   return {
     editMs: t,
     position,
@@ -297,6 +383,17 @@ export function sceneAt(d: ClipProjectV2, t: EditMs | number, o: SceneOptions): 
     masks: activeMasks
       .filter((m) => m.mode === 'opaque')
       .map((m) => toPixelRect(m.rect, o.src.width, o.src.height)),
+    color: inSource ? segmentColor(d, position!.segmentId) : null,
+    transition: inc
+      ? {
+          kind: inc.kind,
+          progress: inc.progress,
+          position: inc.position,
+          layers: segmentLayers(d, inc.segmentId, o),
+          masks: opaqueAt(inc.position.srcMs),
+          color: segmentColor(d, inc.segmentId),
+        }
+      : null,
     disabledMaskIds: d.masks.filter((m) => m.mode === 'off').map((m) => m.id),
     effects,
     captionIds,

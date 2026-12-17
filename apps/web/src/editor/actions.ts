@@ -20,6 +20,9 @@ import {
   type Overlay,
   type Sfx,
   type TimingV2,
+  type ColorAdjust,
+  type Transition,
+  type VideoOverlay,
 } from '@acs/timeline';
 import { MIN_SEGMENT_MS, segmentAt } from './timeline-math';
 
@@ -458,4 +461,130 @@ export function setLayers(
     };
   }
   return { ops: [{ type: 'setLayout', preset: 'custom', layers: clean }], summary };
+}
+
+/* -------------------- Vitesse, transitions, couleur, vidéos (v3, PR C4) -------------------- */
+
+/** Vitesse d'un passage de l'enregistrement (0,5–2×). */
+export function setSpeed(d: ClipProjectV2, segmentId: string, speed: number): Gesture {
+  const i = d.segments.findIndex((s) => s.id === segmentId);
+  if (d.segments[i]?.kind !== 'source') {
+    throw new GestureError('La vitesse ne s’applique qu’à un passage de l’enregistrement.');
+  }
+  return {
+    ops: [{ type: 'setSegmentStyle', segmentId, speed }],
+    summary: `vitesse du segment ${i + 1} : ${String(speed).replace('.', ',')}×`,
+  };
+}
+
+const TRANSITION_LABELS: Record<Transition['kind'], string> = {
+  crossfade: 'fondu enchaîné',
+  fade_black: 'fondu au noir',
+  slide_left: 'glissement vers la gauche',
+  slide_up: 'glissement vers le haut',
+};
+export { TRANSITION_LABELS };
+
+/** Transition d'entrée d'un passage (null : coupe franche). */
+export function setTransition(
+  d: ClipProjectV2,
+  segmentId: string,
+  transition: Transition | null,
+): Gesture {
+  const i = d.segments.findIndex((s) => s.id === segmentId);
+  if (i <= 0)
+    throw new GestureError('Le premier passage ne peut pas avoir de transition d’entrée.');
+  if (d.segments[i]!.kind === 'gap' || d.segments[i - 1]!.kind === 'gap') {
+    throw new GestureError(
+      'Une transition relie deux passages qui montrent l’image (pas un vide).',
+    );
+  }
+  return {
+    ops: [{ type: 'setSegmentStyle', segmentId, transitionIn: transition }],
+    summary: transition
+      ? `transition avant le segment ${i + 1} : ${TRANSITION_LABELS[transition.kind]}`
+      : `transition avant le segment ${i + 1} retirée`,
+  };
+}
+
+/** Couleur d'un passage (null : reprend celle du clip). */
+export function setSegmentColor(
+  d: ClipProjectV2,
+  segmentId: string,
+  color: ColorAdjust | null,
+): Gesture {
+  const i = d.segments.findIndex((s) => s.id === segmentId);
+  if (!d.segments[i] || d.segments[i]!.kind === 'gap') {
+    throw new GestureError('Un vide n’a pas de couleur.');
+  }
+  return {
+    ops: [{ type: 'setSegmentStyle', segmentId, color }],
+    summary: color ? `couleur propre au segment ${i + 1}` : `segment ${i + 1} : couleur du clip`,
+  };
+}
+
+/** Couleur de tout le clip (null : neutre). */
+export function setClipColor(color: ColorAdjust | null): Gesture {
+  return {
+    ops: [{ type: 'setColor', color }],
+    summary: color ? 'couleur du clip' : 'couleur du clip remise à zéro',
+  };
+}
+
+/** Nombre maximal de vidéos en calques (schéma du projet). */
+export const MAX_VIDEO_LAYERS = 20;
+
+/**
+ * Vidéo de la bibliothèque posée en calque (jamais insérée dans la séquence) : à la tête de
+ * lecture, ancrée au montage, jusqu'à 5 s (ou sa durée, ou la fin du clip), cadre au rapport de la
+ * vidéo, au-dessus des autres calques, son réglable.
+ */
+export function addVideoOverlay(
+  d: ClipProjectV2,
+  t: number,
+  asset: PickedAsset,
+  uuid: () => string,
+): Gesture {
+  if (asset.kind !== 'video' || !asset.width || !asset.height || !asset.durationMs) {
+    throw new GestureError('Choisissez une vidéo prête de la bibliothèque.');
+  }
+  if ((d.videos?.length ?? 0) >= MAX_VIDEO_LAYERS) {
+    throw new GestureError(`${MAX_VIDEO_LAYERS} vidéos en calques au maximum.`);
+  }
+  const total = totalEditDuration(segmentsV2(d.segments));
+  const start = Math.max(0, Math.min(Math.round(t), total - 500));
+  const v: VideoOverlay = {
+    id: shortId('vid', uuid),
+    assetId: asset.id,
+    timing: {
+      anchor: 'edit',
+      from: 'start',
+      offsetMs: start,
+      durMs: Math.max(1, Math.min(5000, asset.durationMs, total - start)),
+    },
+    srcInMs: 0,
+    frame: imageFrame(asset.width, asset.height),
+    opacity: 1,
+    z: Math.min(
+      20,
+      [...d.overlays, ...(d.videos ?? [])].reduce((m, x) => Math.max(m, x.z + 1), 0),
+    ),
+    gainDb: 0,
+    muted: false,
+  };
+  return {
+    ops: [
+      { type: 'setEntity', collection: 'video', entity: v as unknown as Record<string, unknown> },
+    ],
+    summary: 'vidéo ajoutée en calque',
+  };
+}
+
+export function setVideoOverlay(v: VideoOverlay, summary: string): Gesture {
+  return {
+    ops: [
+      { type: 'setEntity', collection: 'video', entity: v as unknown as Record<string, unknown> },
+    ],
+    summary,
+  };
 }

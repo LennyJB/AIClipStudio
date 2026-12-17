@@ -70,6 +70,7 @@ export class AudioEngine {
       const dur = c.durationMs / 1000;
       const src = ctx.createBufferSource();
       src.buffer = stem.buffer;
+      src.playbackRate.value = c.rate;
       const seg = ctx.createGain();
       // Fondus de raccord (anti-clic), identiques à l'export.
       seg.gain.setValueAtTime(c.fadeInMs ? 0 : 1, when);
@@ -82,11 +83,13 @@ export class AudioEngine {
       const points = automation.get(c.audioIndex) ?? [];
       const base = dbToGain(plan.trackGainDb[c.audioIndex] ?? 0);
       if (points.length) {
-        const curve = automationCurve(points, c.srcStartMs, c.durationMs).map((g) => g * base);
+        const curve = automationCurve(points, c.srcStartMs, c.durationMs * c.rate).map(
+          (g) => g * base,
+        );
         track.gain.setValueCurveAtTime(curve, when, Math.max(0.01, dur));
       } else track.gain.value = base;
       src.connect(seg).connect(track).connect(sourceFx);
-      src.start(when, c.offsetMs / 1000, dur);
+      src.start(when, c.offsetMs / 1000, dur * c.rate);
       this.nodes.push(src);
     }
     // Bips : ton sinusoïdal (même enveloppe que l'export), joint au mixage.

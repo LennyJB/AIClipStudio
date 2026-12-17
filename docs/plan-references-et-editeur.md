@@ -164,7 +164,15 @@ vidéos (C2).
     mixé comme les effets sonores (sauf vidéo muette, sans son ou export sans son) ;
   - image exacte identique à l'export, y compris PENDANT une transition (deux lectures, même
     mélange) et avec une vidéo visible ; graphe inchangé pour un clip sans extension.
-- **C4** : lecteur (plusieurs vidéos décodées, transitions), puis onglets Transitions et Filtres et pistes multiples dans la timeline.
+- **C4** : éditeur et aperçu. **Réalisée** :
+  - lecteur : transitions mélangées en direct (le second tampon vidéo joue le passage entrant),
+    vitesse (`playbackRate`), couleur (filtre SVG avant les aplats), vidéos en calques décodées et
+    empilées avec les images, leur son mixé selon les mêmes règles que l'export ;
+  - inspecteur : vitesse (préréglages 0,5–2× et champ), transition d'entrée (type, durée bornée par
+    les deux passages), couleur du passage (remplace celle du clip), couleur du clip, vidéo en
+    calque (plage, départ dans la vidéo, cadre, opacité, ordre, son coupé ou gain, retrait) ;
+  - timeline : piste « Vidéos », zone de chevauchement des transitions, badge de vitesse.
+  - Les onglets dédiés (Transitions, Filtres) arrivent avec l'éditeur en 4 zones (PR B).
 
 ### PR D — Analyse visuelle des références (voie retenue : Claude vision, sur accord)
 

@@ -1041,6 +1041,21 @@ ul.proposals > li {
   flex-wrap: wrap;
   gap: 0.4rem;
 }
+.insp-speed,
+.insp-transition {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin: 8px 0;
+}
+.insp-color > summary {
+  cursor: pointer;
+  margin: 6px 0;
+}
+.insp-color-fields input[type='range'] {
+  width: 140px;
+  vertical-align: middle;
+}
 .insp-rect {
   display: flex;
   flex-wrap: wrap;
@@ -1158,6 +1173,27 @@ ul.proposals > li {
 }
 .tl-overlay {
   background: #a5822a;
+}
+.tl-video {
+  background: #7a3fa8;
+}
+/* Transition (v3) : zone de chevauchement au début du passage entrant. */
+.tl-transition {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, rgb(255 255 255 / 45%), rgb(255 255 255 / 5%));
+  border-right: 1px dashed rgb(255 255 255 / 70%);
+  pointer-events: none;
+}
+.tl-speed,
+.tl-badge {
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgb(0 0 0 / 45%);
+  font-family: var(--font-mono);
 }
 .tl-text {
   position: relative;

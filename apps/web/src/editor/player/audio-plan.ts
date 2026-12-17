@@ -4,7 +4,10 @@
  *  - seules les pistes AUTORISÉES par le serveur ET activées dans le document sont jouées
  *    (décision 5) ; une piste non autorisée n'est jamais chargée ni jouée ;
  *  - silence des pistes de l'enregistrement pendant un arrêt sur image et un vide ;
- *  - fondu de RACCORD_FADE_MS aux seuls raccords internes ;
+ *  - fondu de RACCORD_FADE_MS aux seuls raccords internes ; pendant une transition (v3), les deux
+ *    sons se chevauchent et se fondent l'un dans l'autre sur toute sa durée (`acrossfade`) ;
+ *  - vitesse (v3) : l'extrait est lu à `rate` (l'export conserve la hauteur avec `atempo` ;
+ *    l'aperçu, lui, la change : limite assumée) ;
  *  - gain de la piste + automatisation (temps source) ; atténuation, bips et fondus (temps
  *    montage) évalués par les fonctions partagées avec FFmpeg ;
  *  - export sans son ⇒ aperçu muet.
@@ -41,6 +44,8 @@ export interface AudioClipPlan {
   fadeOutMs: number;
   /** Instant source du début (ms), pour l'automatisation. */
   srcStartMs: number;
+  /** Vitesse de lecture (v3) : `durationMs` est en temps montage, l'extrait dure `durationMs × rate`. */
+  rate: number;
 }
 
 export interface AudioPlan {
@@ -79,26 +84,38 @@ export function planAudio(
   const tracks = playableTracks(d, allowed, stems);
   const byIndex = new Map(stems.map((s) => [s.audioIndex, s]));
   const clips: AudioClipPlan[] = [];
+  /** Chevauchement (transition d'entrée) du segment k avec le précédent (ms ; 0 : coupe). */
+  const overlap = (k: number) => {
+    const cur = placed[k];
+    const prev = placed[k - 1];
+    if (!cur || !prev || !cur.segment.transitionIn) return 0;
+    return Math.max(0, prev.editEndMs - cur.editStartMs);
+  };
   placed.forEach((p, k) => {
     const s = p.segment;
     if (s.kind !== 'source') return; // arrêt sur image et vide : silence
     if (p.editEndMs <= fromMs) return;
     const dur = p.editEndMs - p.editStartMs;
     const fade = Math.min(RACCORD_FADE_MS, dur / 2);
+    const rate = s.speed;
     for (const audioIndex of tracks) {
       const stem = byIndex.get(audioIndex)!;
       const skip = Math.max(0, fromMs - p.editStartMs);
-      const srcStart = s.srcStartMs + skip;
+      const srcStart = s.srcStartMs + skip * rate;
       const offset = srcStart - stem.srcStartMs;
       if (offset < 0 || offset >= stem.durationMs) continue;
+      const inMs = overlap(k);
+      const outMs = overlap(k + 1);
       clips.push({
         audioIndex,
         editStartMs: p.editStartMs + skip,
         offsetMs: offset,
-        durationMs: Math.min(dur - skip, stem.durationMs - offset),
-        fadeInMs: k > 0 && skip === 0 ? fade : 0,
-        fadeOutMs: k < placed.length - 1 ? fade : 0,
+        durationMs: Math.min(dur - skip, (stem.durationMs - offset) / rate),
+        // Transition : fondu sur tout le chevauchement ; sinon fondu de raccord.
+        fadeInMs: k > 0 && skip === 0 ? inMs || fade : 0,
+        fadeOutMs: k < placed.length - 1 ? (outMs ? outMs : fade) : 0,
         srcStartMs: srcStart,
+        rate,
       });
     }
   });

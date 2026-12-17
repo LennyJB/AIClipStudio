@@ -247,6 +247,7 @@ export function Timeline({
         <div className="tl-label tl-ruler-label">Temps</div>
         <div className="tl-label">Vidéo</div>
         <div className="tl-label">Calques</div>
+        <div className="tl-label">Vidéos</div>
         <div className="tl-label">Sous-titres</div>
         <div className="tl-label">Effets</div>
         {tracksByRole.map((t) => (
@@ -339,8 +340,34 @@ export function Timeline({
                       width={w}
                     />
                   )}
+                  {s.kind !== 'gap' && s.transitionIn && i > 0 && (
+                    <span
+                      className="tl-transition"
+                      data-testid={`transition-${s.id}`}
+                      title={`Transition : ${s.transitionIn.durMs} ms`}
+                      style={{
+                        width: msToPx(
+                          Math.max(0, placed[i - 1]!.editEndMs - p.editStartMs),
+                          pxPerSec,
+                        ),
+                      }}
+                    />
+                  )}
                   <span className="tl-text">
                     {s.kind === 'freeze' ? '❄ figé' : s.kind === 'gap' ? 'vide' : ''}
+                    {s.kind === 'source' && s.speed !== 1 && (
+                      <span className="tl-speed" data-testid={`speed-${s.id}`}>
+                        {String(s.speed).replace('.', ',')}×
+                      </span>
+                    )}
+                    {(() => {
+                      const raw = doc.segments[i];
+                      return raw && raw.kind !== 'gap' && raw.color;
+                    })() && (
+                      <span className="tl-badge" title="Couleur propre au passage">
+                        ◐
+                      </span>
+                    )}
                   </span>
                   {editable && (
                     <>
@@ -384,6 +411,31 @@ export function Timeline({
                     {o.kind === 'text'
                       ? `T ${o.text ?? ''}`
                       : `${o.kind === 'meme' ? 'Mème' : 'Image'} ${assetName(o.assetId) ?? ''}${assetMissing(o.assetId) ? ' (manquant)' : ''}`}
+                  </span>
+                </div>
+              )),
+            )}
+          </div>
+
+          <div className="tl-row" aria-label="Piste des vidéos en calques">
+            {(doc.videos ?? []).flatMap((v) =>
+              timingRanges(doc, asTiming(v.timing)).map((r, k) => (
+                <div
+                  key={`${v.id}-${k}`}
+                  role="button"
+                  tabIndex={0}
+                  data-testid="tl-video"
+                  className={`tl-item tl-video${isSel('video', v.id) ? ' selected' : ''}${assetMissing(v.assetId) ? ' missing' : ''}`}
+                  style={{
+                    left: msToPx(r.editStartMs, pxPerSec),
+                    width: Math.max(4, msToPx(r.editEndMs - r.editStartMs, pxPerSec)),
+                  }}
+                  onPointerDown={() => select({ kind: 'video', id: v.id })}
+                >
+                  <span className="tl-text">
+                    ▶ {assetName(v.assetId) ?? 'vidéo'}
+                    {v.muted ? ' 🔇' : ''}
+                    {assetMissing(v.assetId) ? ' (manquante)' : ''}
                   </span>
                 </div>
               )),

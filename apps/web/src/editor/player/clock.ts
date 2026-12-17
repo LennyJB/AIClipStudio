@@ -81,6 +81,8 @@ export const DRIFT_THRESHOLD_S = 0.08;
 export interface VideoLike {
   currentTime: number;
   paused: boolean;
+  /** Vitesse de lecture (v3 : vitesse du segment). */
+  playbackRate?: number;
   play(): Promise<void> | void;
   pause(): void;
 }
@@ -89,7 +91,9 @@ export interface VideoLike {
  * Double tampon vidéo : deux éléments ; celui du segment courant est joué et recalé sur
  * l'horloge au-delà de DRIFT_THRESHOLD_S ; l'autre est préchargé au début du segment suivant.
  * `targets[k]` : instant du proxy (s) au début du segment k (null : vide) ; `frozen[k]` : arrêt
- * sur image.
+ * sur image. Transition (v3) : l'élément de réserve joue le segment ENTRANT pendant le
+ * chevauchement, recalé comme l'élément actif ; au changement de segment, il devient l'actif
+ * sans recherche. Vitesse (v3) : chaque élément est lu à la vitesse de son segment.
  */
 export class VideoSync {
   private active = 0;
@@ -112,6 +116,10 @@ export class VideoSync {
     frozen: boolean;
     playing: boolean;
     next: number | null;
+    /** Vitesse du segment courant (1 par défaut). */
+    rate?: number;
+    /** Transition en cours : instant du proxy du segment entrant (null : aucune). */
+    incoming?: { target: number; frozen: boolean; rate: number } | null;
   }): { seeked: boolean; drift: number } {
     if (o.segment !== this.activeSegment) {
       // Changement de segment : l'élément préchargé devient actif.
@@ -122,7 +130,10 @@ export class VideoSync {
     }
     const v = this.videos[this.active]!;
     const spare = this.videos[1 - this.active]!;
-    if (o.next !== null && Math.abs(spare.currentTime - o.next) > 0.001 && spare.paused) {
+    if (o.incoming) {
+      follow(spare, o.incoming.target, o.incoming.frozen, o.playing, o.incoming.rate);
+    } else if (o.next !== null && Math.abs(spare.currentTime - o.next) > 0.001) {
+      if (!spare.paused) spare.pause();
       spare.currentTime = o.next;
     }
     if (o.target === null) {
@@ -130,20 +141,39 @@ export class VideoSync {
       return { seeked: false, drift: 0 };
     }
     const drift = v.currentTime - o.target;
-    let seeked = false;
-    if (o.frozen || !o.playing) {
-      if (!v.paused) v.pause();
-      if (Math.abs(drift) > 0.001) {
-        v.currentTime = o.target;
-        seeked = true;
-      }
-    } else {
-      if (Math.abs(drift) > DRIFT_THRESHOLD_S) {
-        v.currentTime = o.target;
-        seeked = true;
-      }
-      if (v.paused) void v.play();
-    }
+    const seeked = follow(v, o.target, o.frozen, o.playing, o.rate ?? 1);
     return { seeked, drift };
   }
+
+  /** Élément de réserve (segment entrant pendant une transition). */
+  spare(): VideoLike {
+    return this.videos[1 - this.active]!;
+  }
+}
+
+/** Recale un élément sur l'instant attendu ; retourne vrai s'il a fallu chercher. */
+function follow(
+  v: VideoLike,
+  target: number,
+  frozen: boolean,
+  playing: boolean,
+  rate: number,
+): boolean {
+  const drift = v.currentTime - target;
+  if (v.playbackRate !== undefined && v.playbackRate !== rate) v.playbackRate = rate;
+  if (frozen || !playing) {
+    if (!v.paused) v.pause();
+    if (Math.abs(drift) > 0.001) {
+      v.currentTime = target;
+      return true;
+    }
+    return false;
+  }
+  let seeked = false;
+  if (Math.abs(drift) > DRIFT_THRESHOLD_S * Math.max(1, rate)) {
+    v.currentTime = target;
+    seeked = true;
+  }
+  if (v.paused) void v.play();
+  return seeked;
 }

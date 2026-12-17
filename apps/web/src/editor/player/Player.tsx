@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import {
   captionLinesV2,
+  dbToGain,
   effectiveCaptionItems,
   editToSource,
   imageOverlayPlacements,
@@ -17,19 +18,22 @@ import {
   sourceRangeToEditRanges,
   textOverlayLines,
   totalEditDuration,
+  videoOverlayPlacements,
   zoomFactorAt,
   type CaptionRole,
   type ClipProjectV2,
   type DisplayCaptionLike,
   type EditMs,
   type SourceMs,
+  type VideoOverlayPlacement,
 } from '@acs/timeline';
 import { libraryApi } from '../../library/api';
 import type { LibraryState } from '../../library/useLibrary';
 import { editorApi, type EditorDocument, type EditorMedia, type EditorTexts } from '../api';
 import type { UiStore } from '../ui-store';
 import { AudioEngine, type LoadedStem } from './audio-engine';
-import { PlaybackClock, VideoSync } from './clock';
+import { PlaybackClock, VideoSync, DRIFT_THRESHOLD_S } from './clock';
+import { colorFilterId, colorMatrix, documentColors } from './color';
 import { Compositor, type CanvasLike } from './compositor';
 import type { EditorMediaSession } from './media';
 
@@ -192,6 +196,25 @@ export function Player({ doc, server, texts, media, session, ui, library, childr
     () => new Map((library?.assets ?? []).map((a) => [a.id, a.status])),
     [library?.assets],
   );
+  // Vidéos importées en calques (v3) : même placement que l'export, d'après la durée connue de la
+  // bibliothèque. Une vidéo de durée inconnue (bibliothèque illisible, média manquant) est
+  // dessinée comme MANQUANTE sur toute sa plage demandée.
+  const videoPlacements = useMemo(() => {
+    const durations: Record<string, number> = {};
+    for (const a of library?.assets ?? []) {
+      if (a.kind === 'video' && a.status === 'ok' && a.durationMs) durations[a.id] = a.durationMs;
+    }
+    return videoOverlayPlacements(doc, durations);
+  }, [doc, library?.assets]);
+  const missingVideos = useMemo(() => {
+    const placed = new Set(videoPlacements.map((p) => p.id));
+    return (doc.videos ?? []).filter((v) => !placed.has(v.id));
+  }, [doc.videos, videoPlacements]);
+  const hasAudioById = useMemo(
+    () => new Map((library?.assets ?? []).map((a) => [a.id, a.hasAudio === true])),
+    [library?.assets],
+  );
+  const colors = useMemo(() => documentColors(doc), [doc]);
 
   // Images des calques (bibliothèque) : chargées une fois par média, libérées dès qu'aucun calque
   // ne les utilise. Un média signalé manquant par le serveur, ou dont le chargement échoue, est
@@ -318,6 +341,57 @@ export function Player({ doc, server, texts, media, session, ui, library, childr
     return { id, name, state: 'loading' as const, message: '' };
   });
 
+  // Éléments <video> des calques (un par calque, cachés : seul le canvas est visible).
+  const layerVideos = useRef(new Map<string, HTMLVideoElement>());
+  const [layersVersion, setLayersVersion] = useState(0);
+  const layerKey = useMemo(
+    () =>
+      (doc.videos ?? [])
+        .map((v) => `${v.id}:${v.assetId}`)
+        .sort()
+        .join(','),
+    [doc.videos],
+  );
+  useEffect(() => {
+    const map = layerVideos.current;
+    const wanted = new Map(
+      (layerKey ? layerKey.split(',') : []).map((x) => x.split(':') as [string, string]),
+    );
+    for (const [id, el] of map) {
+      if (wanted.get(id) !== el.dataset['asset']) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+        map.delete(id);
+      }
+    }
+    for (const [id, assetId] of wanted) {
+      if (map.has(id) || assetStatus.get(assetId) !== 'ok') continue;
+      const el = document.createElement('video');
+      el.dataset['asset'] = assetId;
+      el.muted = true;
+      el.playsInline = true;
+      el.preload = 'auto';
+      el.src = libraryApi.fileUrl(assetId);
+      el.addEventListener('loadeddata', () => setLayersVersion((v) => v + 1));
+      el.addEventListener('seeked', () => setLayersVersion((v) => v + 1));
+      map.set(id, el);
+    }
+  }, [layerKey, assetStatus]);
+  useEffect(
+    () => () => {
+      for (const el of layerVideos.current.values()) {
+        el.pause();
+        el.removeAttribute('src');
+      }
+      layerVideos.current.clear();
+    },
+    [],
+  );
+  // Son des calques vidéo : mêmes règles que l'export (export sonore, au moins une piste de
+  // l'enregistrement autorisée, vidéo avec du son, calque non coupé), gain du calque.
+  const layerAudio = useRef(new Map<string, GainNode>());
+
   const [clock] = useState(() => new PlaybackClock(browserTime, durationMs));
   useEffect(() => clock.setDuration(durationMs), [clock, durationMs]);
   const sync = useRef<VideoSync | null>(null);
@@ -397,6 +471,8 @@ export function Player({ doc, server, texts, media, session, ui, library, childr
             ? (nextSeg.srcAtMs - proxyStart) / 1000
             : null;
       const v = sync.current;
+      const seg = placed[k]?.segment;
+      const tr = scene.transition;
       if (v) {
         v.update({
           segment: k,
@@ -404,10 +480,81 @@ export function Player({ doc, server, texts, media, session, ui, library, childr
           frozen: pos?.kind === 'source' && pos.frozen,
           playing: clock.playing,
           next,
+          rate: seg?.kind === 'source' ? seg.speed : 1,
+          incoming: tr
+            ? {
+                target: (tr.position.srcMs - proxyStart) / 1000,
+                frozen: tr.position.frozen,
+                rate: (() => {
+                  const n = placed[k + 1]?.segment;
+                  return n?.kind === 'source' ? n.speed : 1;
+                })(),
+              }
+            : null,
         });
       }
       const el = v?.current() as HTMLVideoElement | undefined;
       const ready = el && el.readyState >= 2 && el.videoWidth > 0;
+      const el2 = tr ? (v?.spare() as HTMLVideoElement | undefined) : undefined;
+      const ready2 = el2 && el2.readyState >= 2 && el2.videoWidth > 0;
+      // Calques vidéo : chaque élément est recalé sur l'instant de sa plage active.
+      const ctxAudio = engine.current?.ctx ?? null;
+      type LayerFrame = { placement: VideoOverlayPlacement; video: CanvasImageSource | null };
+      const videos: LayerFrame[] = [
+        ...videoPlacements.flatMap((placement): LayerFrame[] => {
+          const elv = layerVideos.current.get(placement.id);
+          const active = t >= placement.startMs && t < placement.endMs;
+          if (!active) return [];
+          if (!elv) return [{ placement, video: null }];
+          const want = (t - placement.startMs + placement.videoStartMs) / 1000;
+          const drift = elv.currentTime - want;
+          if (!clock.playing) {
+            if (!elv.paused) elv.pause();
+            if (Math.abs(drift) > 0.001) elv.currentTime = want;
+          } else {
+            if (Math.abs(drift) > DRIFT_THRESHOLD_S) elv.currentTime = want;
+            if (elv.paused) void elv.play().catch(() => {});
+          }
+          const audible =
+            clock.playing &&
+            !doc.audio.silent &&
+            allowedAudio.length > 0 &&
+            !placement.muted &&
+            hasAudioById.get(placement.assetId) === true &&
+            ctxAudio !== null;
+          if (audible) {
+            let g = layerAudio.current.get(placement.id);
+            if (!g) {
+              g = ctxAudio.createGain();
+              ctxAudio.createMediaElementSource(elv).connect(g).connect(ctxAudio.destination);
+              layerAudio.current.set(placement.id, g);
+            }
+            g.gain.value = dbToGain(placement.gainDb);
+          }
+          elv.muted = !audible;
+          const ok = elv.readyState >= 2 && elv.videoWidth > 0;
+          return ok ? [{ placement, video: elv as CanvasImageSource }] : [];
+        }),
+        ...missingVideos.map((m) => ({
+          placement: {
+            id: m.id,
+            assetId: m.assetId,
+            startMs: 0,
+            endMs: Number.MAX_SAFE_INTEGER,
+            videoStartMs: 0,
+            frame: m.frame,
+            opacity: m.opacity,
+            z: m.z,
+            gainDb: m.gainDb,
+            muted: m.muted,
+          },
+          video: null,
+        })),
+      ];
+      for (const [id, elv] of layerVideos.current) {
+        const on = videoPlacements.some((p) => p.id === id && t >= p.startMs && t < p.endMs);
+        if (!on && !elv.paused) elv.pause();
+      }
       const camZooms = scene.effects
         .filter((e) => e.type === 'reaction_hold')
         .map((e) => ({
@@ -431,11 +578,20 @@ export function Player({ doc, server, texts, media, session, ui, library, childr
           if (slot === 'loading' || slot === undefined) return [];
           return [{ placement, image: slot === 'missing' ? null : slot }];
         }),
+        videos,
+        incoming: ready2
+          ? { video: el2, videoSize: { width: el2.videoWidth, height: el2.videoHeight } }
+          : null,
+        colorFilter: (c) => `url(#${colorFilterId(c)})`,
       });
     },
-    // `imagesVersion` : redessin quand une image finit de se charger.
+    // `imagesVersion`, `layersVersion` : redessin quand une image ou une vidéo est prête.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      videoPlacements,
+      missingVideos,
+      hasAudioById,
+      layersVersion,
       doc,
       src,
       allowedAudio,
@@ -592,6 +748,14 @@ export function Player({ doc, server, texts, media, session, ui, library, childr
         {children}
         {!media?.proxy && <p className="editor-stage-note">Préparation du proxy…</p>}
       </div>
+      {/* Filtres de couleur (v3) utilisés par le canvas : un par réglage distinct du document. */}
+      <svg width="0" height="0" aria-hidden="true" style={{ position: 'absolute' }}>
+        {colors.map((c) => (
+          <filter key={colorFilterId(c)} id={colorFilterId(c)} colorInterpolationFilters="sRGB">
+            <feColorMatrix type="matrix" values={colorMatrix(c).join(' ')} />
+          </filter>
+        ))}
+      </svg>
       {/* Proxy NON masqué : jamais affiché ; seul le canvas (aplats posés) est visible. */}
       <video
         ref={videoA}
