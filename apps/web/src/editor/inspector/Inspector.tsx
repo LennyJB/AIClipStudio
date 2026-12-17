@@ -14,8 +14,16 @@ import {
   EFFECT_CATALOG,
   EFFECT_TYPES_V2,
   editToSource,
+  MAX_SPEED_V3,
+  MAX_TRANSITION_MS,
+  MIN_SPEED_V3,
+  MIN_TRANSITION_MS,
+  NEUTRAL_COLOR,
+  placeSegments,
   segmentsV2,
+  TRANSITION_KINDS,
   type CaptionStyle,
+  type ColorAdjust,
   type ClipProjectV2,
   type EditMs,
   type EffectTypeV2,
@@ -30,6 +38,13 @@ import type { LibraryState } from '../../library/useLibrary';
 import {
   addEffect,
   addImageOverlay,
+  addVideoOverlay,
+  setClipColor,
+  setSegmentColor,
+  setSpeed,
+  setTransition,
+  setVideoOverlay,
+  TRANSITION_LABELS,
   addSfx,
   addManualCaption,
   addTextOverlay,
@@ -178,6 +193,7 @@ export function Inspector(p: Props) {
       {s?.kind === 'effect' && <EffectPanel {...p} id={s.id} />}
       {s?.kind === 'overlay' && <OverlayPanel {...p} id={s.id} />}
       {s?.kind === 'sfx' && <SfxPanel {...p} id={s.id} />}
+      {s?.kind === 'video' && <VideoPanel {...p} id={s.id} />}
       {s?.kind === 'mask' && <MaskPanel {...p} id={s.id} />}
       {s?.kind === 'layer' && <LayerPanel {...p} id={s.id} />}
       {s?.kind === 'track' && <TrackPanel {...p} audioIndex={s.audioIndex} />}
@@ -280,6 +296,36 @@ function SegmentPanel(p: Props & { id: string }) {
           )}
         </p>
       )}
+      {seg.kind === 'source' && (
+        <SpeedField
+          value={seg.speed}
+          disabled={!p.editable}
+          onCommit={(v) => p.onGesture(setSpeed(p.doc, seg.id, v))}
+        />
+      )}
+      {seg.kind !== 'gap' && <TransitionFields {...p} index={i} />}
+      {seg.kind !== 'gap' && (
+        <details className="insp-color" data-testid="insp-seg-color">
+          <summary>
+            Couleur du passage {seg.color ? '(propre au passage)' : '(celle du clip)'}
+          </summary>
+          <ColorFields
+            value={seg.color ?? p.doc.color ?? NEUTRAL_COLOR}
+            disabled={!p.editable}
+            testPrefix="seg-color"
+            onCommit={(c) => p.onGesture(setSegmentColor(p.doc, seg.id, c))}
+          />
+          {seg.color && (
+            <button
+              type="button"
+              disabled={!p.editable}
+              onClick={() => p.onGesture(setSegmentColor(p.doc, seg.id, null))}
+            >
+              Reprendre la couleur du clip
+            </button>
+          )}
+        </details>
+      )}
       <p className="insp-actions">
         <button
           type="button"
@@ -297,6 +343,164 @@ function SegmentPanel(p: Props & { id: string }) {
         </button>
       </p>
     </section>
+  );
+}
+
+/* -------------------- Vitesse, transitions, couleur (v3, PR C4) -------------------- */
+
+/** Vitesses proposées (le champ accepte toute valeur de 0,5 à 2). */
+const SPEED_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+
+function SpeedField(props: { value: number; disabled: boolean; onCommit: (v: number) => void }) {
+  return (
+    <fieldset className="insp-speed" data-testid="insp-speed">
+      <legend>Vitesse</legend>
+      <p className="insp-actions">
+        {SPEED_PRESETS.map((v) => (
+          <button
+            key={v}
+            type="button"
+            aria-pressed={props.value === v}
+            disabled={props.disabled || props.value === v}
+            onClick={() => props.onCommit(v)}
+          >
+            {String(v).replace('.', ',')}×
+          </button>
+        ))}
+      </p>
+      <Num
+        label="Vitesse (×)"
+        value={props.value}
+        min={MIN_SPEED_V3}
+        max={MAX_SPEED_V3}
+        step={0.05}
+        disabled={props.disabled}
+        testId="speed-input"
+        onCommit={(v) => props.onCommit(Math.round(v * 100) / 100)}
+      />
+      <p className="small muted">
+        Le son garde sa hauteur à l’export ; dans l’aperçu, il est accéléré ou ralenti tel quel.
+      </p>
+    </fieldset>
+  );
+}
+
+/** Transition d'ENTRÉE du passage (chevauche la fin du précédent ; le clip raccourcit d'autant). */
+function TransitionFields(p: Props & { index: number }) {
+  const seg = p.doc.segments[p.index]!;
+  const prev = p.doc.segments[p.index - 1];
+  if (seg.kind === 'gap') return null;
+  const current = seg.transitionIn ?? null;
+  const possible = !!prev && prev.kind !== 'gap';
+  // Plus longue transition admise : plus courte que chacun des deux passages (marge de 100 ms).
+  const placed = placeSegments(segmentsV2(p.doc.segments));
+  const durOf = (k: number) => {
+    const x = placed[k];
+    return x ? x.editEndMs - x.editStartMs : 0;
+  };
+  const maxMs = Math.max(
+    MIN_TRANSITION_MS,
+    Math.min(MAX_TRANSITION_MS, durOf(p.index - 1) - 100, durOf(p.index) - 100),
+  );
+  const commit = (t: { kind: (typeof TRANSITION_KINDS)[number]; durMs: number } | null) =>
+    p.onGesture(setTransition(p.doc, seg.id, t));
+  return (
+    <fieldset className="insp-transition" data-testid="insp-transition">
+      <legend>Transition d’entrée</legend>
+      {!possible ? (
+        <p className="small muted">
+          {p.index === 0
+            ? 'Premier passage : pas de transition d’entrée.'
+            : 'Après un vide : pas de transition (elle relie deux passages qui montrent l’image).'}
+        </p>
+      ) : (
+        <>
+          <label className="insp-field">
+            Type{' '}
+            <select
+              value={current?.kind ?? ''}
+              disabled={!p.editable}
+              data-testid="transition-kind"
+              onChange={(e) => {
+                const kind = e.target.value as (typeof TRANSITION_KINDS)[number] | '';
+                commit(kind ? { kind, durMs: Math.min(maxMs, current?.durMs ?? 500) } : null);
+              }}
+            >
+              <option value="">Aucune (coupe franche)</option>
+              {TRANSITION_KINDS.map((k) => (
+                <option key={k} value={k}>
+                  {TRANSITION_LABELS[k]}
+                </option>
+              ))}
+            </select>
+          </label>
+          {current && (
+            <Num
+              label="Durée (ms)"
+              value={current.durMs}
+              min={MIN_TRANSITION_MS}
+              max={maxMs}
+              step={50}
+              disabled={!p.editable}
+              testId="transition-duration"
+              onCommit={(v) => commit({ kind: current.kind, durMs: Math.round(v) })}
+            />
+          )}
+          <p className="small muted">
+            Les deux passages se superposent : le clip raccourcit de la durée de la transition.
+          </p>
+        </>
+      )}
+    </fieldset>
+  );
+}
+
+const COLOR_FIELDS: { key: keyof ColorAdjust; label: string; min: number; max: number }[] = [
+  { key: 'brightness', label: 'Luminosité', min: -0.5, max: 0.5 },
+  { key: 'contrast', label: 'Contraste', min: 0.5, max: 1.5 },
+  { key: 'saturation', label: 'Saturation', min: 0, max: 2 },
+  { key: 'temperature', label: 'Température (froid ↔ chaud)', min: -1, max: 1 },
+];
+
+/** Réglages de couleur : un geste par réglage relâché (curseur) ou validé (champ). */
+function ColorFields(props: {
+  value: ColorAdjust;
+  disabled: boolean;
+  testPrefix: string;
+  onCommit: (c: ColorAdjust) => void;
+}) {
+  const [draft, setDraft] = useState<ColorAdjust | null>(null);
+  const shown = draft ?? props.value;
+  const commit = (c: ColorAdjust) => {
+    setDraft(null);
+    const same = COLOR_FIELDS.every((f) => c[f.key] === props.value[f.key]);
+    if (!same) props.onCommit(c);
+  };
+  return (
+    <div className="insp-color-fields">
+      {COLOR_FIELDS.map((f) => (
+        <label key={f.key} className="insp-field">
+          {f.label}{' '}
+          <input
+            type="range"
+            min={f.min}
+            max={f.max}
+            step={0.05}
+            value={shown[f.key]}
+            disabled={props.disabled}
+            data-testid={`${props.testPrefix}-${f.key}`}
+            onChange={(e) => setDraft({ ...shown, [f.key]: Number(e.target.value) })}
+            onPointerUp={() => draft && commit(draft)}
+            onKeyUp={() => draft && commit(draft)}
+            onBlur={() => draft && commit(draft)}
+          />{' '}
+          <span className="mono small">{shown[f.key].toFixed(2)}</span>
+        </label>
+      ))}
+      <button type="button" disabled={props.disabled} onClick={() => commit(NEUTRAL_COLOR)}>
+        Valeurs neutres
+      </button>
+    </div>
   );
 }
 
@@ -837,6 +1041,150 @@ function SfxPanel(p: Props & { id: string }) {
       >
         Retirer l’effet sonore
       </button>
+    </section>
+  );
+}
+
+/** Vidéo importée en calque (v3) : cadre, opacité, ordre, plage, son. */
+function VideoPanel(p: Props & { id: string }) {
+  const v = p.doc.videos?.find((x) => x.id === p.id);
+  if (!v) return null;
+  const set = (patch: Partial<typeof v>, summary: string) =>
+    p.onGesture(setVideoOverlay({ ...v, ...patch }, summary));
+  const t = v.timing;
+  const asset = p.library?.assets?.find((a) => a.id === v.assetId);
+  return (
+    <section className="insp-section" aria-label="Vidéo en calque">
+      <h3>Vidéo en calque</h3>
+      <AssetLine {...p} assetId={v.assetId} />
+      {t.anchor === 'edit' && (
+        <>
+          <Num
+            label="Début dans le clip (s)"
+            value={t.offsetMs / 1000}
+            min={0}
+            max={600}
+            step={0.1}
+            disabled={!p.editable}
+            testId="video-start"
+            onCommit={(x) =>
+              set({ timing: { ...t, offsetMs: Math.round(x * 1000) } }, 'vidéo déplacée')
+            }
+          />
+          <Num
+            label="Durée affichée (s)"
+            value={t.durMs / 1000}
+            min={0.1}
+            max={600}
+            step={0.1}
+            disabled={!p.editable}
+            testId="video-duration"
+            onCommit={(x) =>
+              set(
+                { timing: { ...t, durMs: Math.max(1, Math.round(x * 1000)) } },
+                'durée d’une vidéo',
+              )
+            }
+          />
+        </>
+      )}
+      <Num
+        label="Départ dans la vidéo (s)"
+        value={v.srcInMs / 1000}
+        min={0}
+        max={asset?.durationMs ? asset.durationMs / 1000 : 600}
+        step={0.1}
+        disabled={!p.editable}
+        testId="video-in"
+        onCommit={(x) => set({ srcInMs: Math.round(x * 1000) }, 'départ d’une vidéo')}
+      />
+      <Num
+        label="Opacité"
+        value={v.opacity}
+        min={0}
+        max={1}
+        step={0.05}
+        disabled={!p.editable}
+        onCommit={(x) => set({ opacity: x }, 'opacité d’une vidéo')}
+      />
+      <Num
+        label="Ordre"
+        value={v.z}
+        min={0}
+        max={20}
+        step={1}
+        disabled={!p.editable}
+        onCommit={(x) => set({ z: x }, 'ordre d’une vidéo')}
+      />
+      <fieldset className="insp-rect">
+        <legend>Cadre (image 9:16)</legend>
+        {(['x', 'y', 'w', 'h'] as const).map((k) => (
+          <Num
+            key={k}
+            label={k}
+            value={Number(v.frame[k].toFixed(3))}
+            min={0}
+            max={1}
+            step={0.01}
+            disabled={!p.editable}
+            onCommit={(x) => set({ frame: { ...v.frame, [k]: x } }, 'cadre d’une vidéo')}
+          />
+        ))}
+      </fieldset>
+      {asset && asset.hasAudio === false ? (
+        <p className="small muted">Cette vidéo n’a pas de son.</p>
+      ) : (
+        <>
+          <label className="insp-field">
+            <input
+              type="checkbox"
+              checked={v.muted}
+              disabled={!p.editable}
+              data-testid="video-muted"
+              onChange={(e) =>
+                set(
+                  { muted: e.target.checked },
+                  e.target.checked ? 'vidéo coupée' : 'son de la vidéo',
+                )
+              }
+            />{' '}
+            Couper le son de la vidéo
+          </label>
+          {!v.muted && (
+            <Num
+              label="Gain (dB)"
+              value={v.gainDb}
+              min={-60}
+              max={12}
+              step={1}
+              disabled={!p.editable}
+              testId="video-gain"
+              onCommit={(x) => set({ gainDb: x }, 'gain d’une vidéo')}
+            />
+          )}
+          {p.doc.audio.silent && !v.muted && (
+            <p className="warning small">
+              Export sans son : le son de cette vidéo ne sera pas entendu.
+            </p>
+          )}
+        </>
+      )}
+      <button
+        type="button"
+        disabled={!p.editable}
+        onClick={() => {
+          p.onGesture({
+            ops: [{ type: 'removeEntity', collection: 'video', id: v.id }],
+            summary: 'vidéo retirée',
+          });
+          p.onSelect(null);
+        }}
+      >
+        Retirer la vidéo
+      </button>
+      <p className="small muted">
+        Le fichier reste dans la bibliothèque : seul le calque est retiré du clip.
+      </p>
     </section>
   );
 }
@@ -1478,6 +1826,56 @@ function ProjectPanel(p: Props) {
             run(() => addImageOverlay(d, p.playheadMs, a, asMeme ? 'meme' : 'image', p.uuid))
           }
         />
+      </details>
+
+      <h4>Vidéos en calques</h4>
+      <details className="insp-library" data-testid="pick-video">
+        <summary>Vidéo de la bibliothèque…</summary>
+        <p className="small muted">
+          Posée par-dessus le clip, à la tête de lecture (jamais insérée dans la séquence).
+        </p>
+        <LibraryPanel
+          api={p.libraryApi ?? defaultLibraryApi}
+          kind="video"
+          title="Vidéos"
+          onPick={(a) => p.editable && run(() => addVideoOverlay(d, p.playheadMs, a, p.uuid))}
+        />
+      </details>
+      {(d.videos?.length ?? 0) > 0 && (
+        <ul className="small">
+          {d.videos!.map((x) => (
+            <li key={x.id}>
+              <button type="button" onClick={() => p.onSelect({ kind: 'video', id: x.id })}>
+                {p.library?.assets?.find((a) => a.id === x.assetId)?.displayName ?? 'Vidéo'}
+                {x.muted ? ' (son coupé)' : ''}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <h4>Couleur du clip</h4>
+      <details className="insp-color" data-testid="clip-color">
+        <summary>
+          {d.color ? 'Réglée' : 'Neutre'} — luminosité, contraste, saturation, température
+        </summary>
+        <ColorFields
+          value={d.color ?? NEUTRAL_COLOR}
+          disabled={!p.editable}
+          testPrefix="clip-color"
+          onCommit={(c) =>
+            p.onGesture(
+              setClipColor(
+                c.brightness === 0 && c.contrast === 1 && c.saturation === 1 && c.temperature === 0
+                  ? null
+                  : c,
+              ),
+            )
+          }
+        />
+        <p className="small muted">
+          S’applique à tous les passages, sauf ceux qui ont leur propre couleur.
+        </p>
       </details>
 
       <h4>Effets sonores</h4>
