@@ -112,6 +112,36 @@ export function trimGesture(
   };
 }
 
+/**
+ * Rognage à la tête de lecture (raccourcis Q / W) : le passage sous la tête de lecture perd tout
+ * ce qui la précède (Q, début) ou la suit (W, fin). Un passage garde au moins MIN_SEGMENT_MS.
+ */
+export function trimToPlayhead(d: ClipProjectV2, t: number, side: 'start' | 'end'): Gesture {
+  const p = segmentAt(d, t);
+  if (!p) throw new GestureError('Placez la tête de lecture dans un passage.');
+  const seg = p.segment;
+  const before = t - p.editStartMs;
+  const after = p.editEndMs - t;
+  if (
+    (side === 'start' ? after : before) < MIN_SEGMENT_MS ||
+    (side === 'start' ? before : after) < 1
+  ) {
+    throw new GestureError('Trop près d’un bord du passage pour rogner.');
+  }
+  if (seg.kind === 'source') {
+    const pos = editToSource(segmentsV2(d.segments), t as EditMs);
+    if (pos?.kind !== 'source' || pos.segmentId !== seg.id) {
+      throw new GestureError('Placez la tête de lecture dans un passage.');
+    }
+    return trimGesture(
+      d,
+      seg.id,
+      side === 'start' ? { srcStartMs: pos.srcMs } : { srcEndMs: pos.srcMs },
+    );
+  }
+  return trimGesture(d, seg.id, { editDurMs: Math.round(side === 'start' ? after : before) });
+}
+
 export function moveGesture(d: ClipProjectV2, id: string, toIndex: number): Gesture {
   const i = d.segments.findIndex((s) => s.id === id);
   return {

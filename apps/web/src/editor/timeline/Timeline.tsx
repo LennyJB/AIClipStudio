@@ -20,7 +20,17 @@ import {
   type Timing,
 } from '@acs/timeline';
 import type { EditorDocument, EditorMedia, EditorTexts } from '../api';
-import { moveGesture, retimeCaption, setEffect, trimGesture, type Gesture } from '../actions';
+import { moveGesture, retimeCaption, trimGesture, type Gesture } from '../actions';
+import {
+  itemEdges,
+  itemEntity,
+  itemSpan,
+  moveItems,
+  toItemRef,
+  toSelection,
+  trimItem,
+  type ItemRef,
+} from '../items';
 import {
   moveTargetIndex,
   msToPx,
@@ -30,7 +40,8 @@ import {
   timingRanges,
   trimFields,
 } from '../timeline-math';
-import type { Selection, UiStore } from '../ui-store';
+import { sameSelection, type Selection, type UiStore } from '../ui-store';
+import { isToolDrag, readToolPayload, type DropTarget, type ToolPayload } from '../tools/dnd';
 import type { LibraryState } from '../../library/useLibrary';
 import {
   parseWaveform,
@@ -51,8 +62,30 @@ type Drag =
   | { kind: 'trim'; id: string; edge: 'start' | 'end'; x0: number; dx: number }
   | { kind: 'move'; id: string; x0: number; dx: number }
   | { kind: 'caption'; id: string; edge: 'start' | 'end'; x0: number; dx: number }
-  | { kind: 'effect'; id: string; edge: 'start' | 'end' | 'body'; x0: number; dx: number }
+  | {
+      kind: 'item';
+      /** Éléments déplacés ensemble (multi-sélection) ; rognage : l'élément saisi seul. */
+      refs: ItemRef[];
+      primary: ItemRef;
+      edge: 'start' | 'end' | 'body';
+      x0: number;
+      dx: number;
+    }
+  | {
+      kind: 'marquee';
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      additive: boolean;
+      /** Coin de la zone des pistes (écran) au début du geste : repère du rectangle affiché. */
+      bx: number;
+      by: number;
+    }
   | { kind: 'scrub' };
+
+/** Clé DOM d'un élément (rectangle de sélection). */
+const itemKey = (r: ItemRef) => `${r.kind}:${r.id}`;
 
 interface Props {
   doc: ClipProjectV2;
@@ -64,6 +97,8 @@ interface Props {
   /** Textes affichés (pseudonymisés) du serveur : seuls textes montrés dans la timeline. */
   texts: EditorTexts | null;
   onGesture: (g: Gesture) => void;
+  /** Dépôt d'un outil du panneau gauche (glisser-déposer) à un instant, sur un passage. */
+  onDropTool?: ((payload: ToolPayload, target: DropTarget) => void) | undefined;
   library?: Pick<LibraryState, 'assets'> | undefined;
 }
 
@@ -78,6 +113,7 @@ export function Timeline({
   session,
   texts,
   onGesture,
+  onDropTool,
   library,
 }: Props) {
   const assetName = (id: string | null) =>
@@ -87,9 +123,12 @@ export function Timeline({
   const pxPerSec = useStore(ui, (s) => s.pxPerSec);
   const playhead = useStore(ui, (s) => s.playheadMs);
   const selection = useStore(ui, (s) => s.selection);
+  const multi = useStore(ui, (s) => s.multi);
   const snapping = useStore(ui, (s) => s.snapping);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [snapAt, setSnapAt] = useState<number | null>(null);
+  /** Survol d'un dépôt : instant visé (ligne d'aperçu). */
+  const [dropAt, setDropAt] = useState<number | null>(null);
   const segs = segmentsV2(doc.segments);
   const placed = placeSegments(segs);
   const total = totalEditDuration(segs);
@@ -118,6 +157,10 @@ export function Timeline({
   const finish = (d: Drag) => {
     setSnapAt(null);
     if (d.kind === 'scrub') return;
+    if (d.kind === 'marquee') {
+      finishMarquee(d);
+      return;
+    }
     const deltaMs = pxToMs(d.dx, pxPerSec);
     if (Math.abs(d.dx) < 2) return;
     try {
@@ -155,35 +198,10 @@ export function Timeline({
             d.edge === 'end' ? b + deltaMs : b,
           ),
         );
-      } else if (d.kind === 'effect') {
-        const e = doc.effects.find((x) => x.id === d.id)!;
-        const tm = e.timing;
-        const delta = Math.round(deltaMs);
-        const timing =
-          tm.anchor === 'source'
-            ? {
-                ...tm,
-                srcStartMs: d.edge !== 'end' ? Math.max(0, tm.srcStartMs + delta) : tm.srcStartMs,
-                srcEndMs: d.edge !== 'start' ? tm.srcEndMs + delta : tm.srcEndMs,
-              }
-            : tm.from === 'start'
-              ? {
-                  ...tm,
-                  offsetMs: d.edge !== 'end' ? Math.max(0, tm.offsetMs + delta) : tm.offsetMs,
-                  durMs: Math.max(
-                    100,
-                    tm.durMs + (d.edge === 'end' ? delta : d.edge === 'start' ? -delta : 0),
-                  ),
-                }
-              : {
-                  ...tm,
-                  offsetMs: d.edge !== 'start' ? Math.max(0, tm.offsetMs - delta) : tm.offsetMs,
-                  durMs: Math.max(
-                    100,
-                    tm.durMs + (d.edge === 'start' ? -delta : d.edge === 'end' ? delta : 0),
-                  ),
-                };
-        onGesture(setEffect({ ...e, timing }, `effet déplacé : ${EFFECT_CATALOG[e.type].label}`));
+      } else if (d.kind === 'item') {
+        const delta = itemSnap(d, deltaMs).deltaMs;
+        if (d.edge === 'body') onGesture(moveItems(doc, d.refs, delta));
+        else onGesture(trimItem(doc, d.primary, d.edge, delta));
       }
     } catch (err) {
       // Geste invalide : rien n'est envoyé (l'état reste celui d'avant).
@@ -191,8 +209,144 @@ export function Timeline({
     }
   };
 
+  /**
+   * Aimantation d'un élément glissé : le bord saisi (début pour un déplacement, sinon le bord
+   * rogné) s'aimante à la tête de lecture, aux segments, aux mots, aux sous-titres et aux bords
+   * des AUTRES éléments ; pour un déplacement, la fin aussi si le début n'a rien trouvé.
+   */
+  const itemSnap = (d: Extract<Drag, { kind: 'item' }>, deltaMs: number) => {
+    const it = itemEntity(doc, d.primary);
+    const span = it && itemSpan(doc, it.timing);
+    if (!span) return { deltaMs, at: null as number | null };
+    const all = [
+      ...targets,
+      ...itemEdges(doc, d.refs).map((ms) => ({ ms, kind: 'segment' as const })),
+    ];
+    const edges =
+      d.edge === 'start'
+        ? [span.startMs]
+        : d.edge === 'end'
+          ? [span.endMs]
+          : [span.startMs, span.endMs];
+    for (const edge of edges) {
+      const s2 = snap(edge + deltaMs, all, pxPerSec, snapping);
+      if (s2.target) return { deltaMs: s2.ms - edge, at: s2.ms };
+    }
+    return { deltaMs, at: null };
+  };
+
+  /** Rectangle de sélection : tous les éléments qu'il touche (Maj : ajoutés à la sélection). */
+  const finishMarquee = (d: Extract<Drag, { kind: 'marquee' }>) => {
+    const x0 = Math.min(d.x0, d.x1);
+    const x1 = Math.max(d.x0, d.x1);
+    const y0 = Math.min(d.y0, d.y1);
+    const y1 = Math.max(d.y0, d.y1);
+    if (x1 - x0 < 4 && y1 - y0 < 4) {
+      // Simple clic dans le vide : la tête de lecture s'y place, la sélection est vidée.
+      ui.getState().setPlayhead(xToMs(d.x0));
+      if (!d.additive) ui.getState().select(null);
+      return;
+    }
+    const hit: Selection[] = [];
+    for (const el of rootRef.current?.querySelectorAll<HTMLElement>('[data-item]') ?? []) {
+      const r = el.getBoundingClientRect();
+      if (r.right < x0 || r.left > x1 || r.bottom < y0 || r.top > y1) continue;
+      const [kind, id] = (el.dataset['item'] ?? '').split(':') as [ItemRef['kind'], string];
+      const sel = toSelection({ kind, id });
+      if (!hit.some((h) => sameSelection(h, sel))) hit.push(sel);
+    }
+    const base = d.additive ? ui.getState().multi : [];
+    ui.getState().selectMany([
+      ...base.filter((b) => !hit.some((h) => sameSelection(h, b))),
+      ...hit,
+    ]);
+  };
+
+  /** Pointeur sur un élément : Maj / Ctrl ⇒ ajout ou retrait de la sélection ; sinon saisie. */
+  const grabItem = (e: React.PointerEvent, ref: ItemRef, edge: 'start' | 'end' | 'body') => {
+    const sel = toSelection(ref);
+    e.stopPropagation();
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      ui.getState().toggle(sel);
+      return;
+    }
+    const st = ui.getState();
+    const inGroup = st.multi.length > 1 && st.multi.some((m) => sameSelection(m, sel));
+    if (!inGroup) st.select(sel);
+    else if (!st.selection || !sameSelection(st.selection, sel)) {
+      // Garde le groupe ; seul l'élément montré dans l'inspecteur change.
+      ui.setState({ selection: sel });
+    }
+    const group = inGroup
+      ? st.multi.map((m) => toItemRef(doc, m)).filter((x): x is ItemRef => x !== null)
+      : [ref];
+    start(e, {
+      kind: 'item',
+      refs: edge === 'body' ? group : [ref],
+      primary: ref,
+      edge,
+      x0: e.clientX,
+      dx: 0,
+    });
+  };
+
+  /** Décalage d'aperçu (pixels) d'un élément pendant un glissement. */
+  const itemGhost = (ref: ItemRef): { dl: number; dw: number } => {
+    if (drag?.kind !== 'item') return { dl: 0, dw: 0 };
+    const mine = drag.refs.some((r) => r.kind === ref.kind && r.id === ref.id);
+    if (!mine) return { dl: 0, dw: 0 };
+    if (drag.edge === 'body') return { dl: drag.dx, dw: 0 };
+    if (drag.edge === 'start') return { dl: drag.dx, dw: -drag.dx };
+    return { dl: 0, dw: drag.dx };
+  };
+
+  /** Élément de piste (calque, vidéo, effet, effet sonore, sous-titre ajouté). */
+  const itemBox = (
+    ref: ItemRef,
+    r: { editStartMs: number; editEndMs: number },
+    k: number,
+    o: { className: string; label: React.ReactNode; testId?: string; title?: string | undefined },
+  ) => {
+    const g = itemGhost(ref);
+    const sel = toSelection(ref);
+    const selected = multi.some((m) => sameSelection(m, sel));
+    return (
+      <div
+        key={`${ref.id}-${k}`}
+        role="button"
+        tabIndex={0}
+        title={o.title}
+        data-testid={o.testId}
+        data-item={itemKey(ref)}
+        aria-pressed={selected}
+        className={`tl-item ${o.className}${selected ? ' selected' : ''}`}
+        style={{
+          left: msToPx(r.editStartMs, pxPerSec) + g.dl,
+          width: Math.max(4, msToPx(r.editEndMs - r.editStartMs, pxPerSec) + g.dw),
+        }}
+        onPointerDown={(e) => grabItem(e, ref, 'body')}
+      >
+        <span className="tl-text">{o.label}</span>
+        {editable && (
+          <>
+            <span
+              className="tl-handle start"
+              aria-label="Rogner le début"
+              onPointerDown={(e) => grabItem(e, ref, 'start')}
+            />
+            <span
+              className="tl-handle end"
+              aria-label="Rogner la fin"
+              onPointerDown={(e) => grabItem(e, ref, 'end')}
+            />
+          </>
+        )}
+      </div>
+    );
+  };
+
   const start = (e: React.PointerEvent, d: Drag) => {
-    if (d.kind !== 'scrub' && !editable) return;
+    if (d.kind !== 'scrub' && d.kind !== 'marquee' && !editable) return;
     e.stopPropagation();
     (e.target as Element).setPointerCapture?.(e.pointerId);
     setDrag(d);
@@ -211,8 +365,13 @@ export function Timeline({
       );
       return;
     }
+    if (drag.kind === 'marquee') {
+      setDrag({ ...drag, x1: e.clientX, y1: e.clientY });
+      return;
+    }
     const dx = e.clientX - drag.x0;
     setDrag({ ...drag, dx });
+    if (drag.kind === 'item') setSnapAt(itemSnap(drag, pxToMs(dx, pxPerSec)).at);
     if (drag.kind === 'trim') {
       const p = placed.find((x) => x.segment.id === drag.id);
       if (p) {
@@ -236,7 +395,9 @@ export function Timeline({
     drag && 'id' in drag && drag.id === id && drag.kind === kind ? drag : null;
 
   const isSel = (k: Selection['kind'], id: string) =>
-    selection !== null && selection.kind === k && 'id' in selection && selection.id === id;
+    (selection !== null && selection.kind === k && 'id' in selection && selection.id === id) ||
+    multi.some((m) => m.kind === k && 'id' in m && m.id === id);
+  const marquee = drag?.kind === 'marquee' ? drag : null;
 
   const tracksByRole = doc.audio.tracks;
   const single = server.recording.audioTracks.length === 1;
@@ -263,11 +424,39 @@ export function Timeline({
           className="timeline-body"
           ref={rootRef}
           style={{ width }}
+          onDragOver={(e) => {
+            if (!onDropTool || !editable || !isToolDrag(e)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            setDropAt(xToMs(e.clientX));
+          }}
+          onDragLeave={() => setDropAt(null)}
+          onDrop={(e) => {
+            setDropAt(null);
+            const payload = readToolPayload(e);
+            if (!payload || !onDropTool) return;
+            e.preventDefault();
+            const seg = (e.target as HTMLElement).closest<HTMLElement>('[data-segment-id]');
+            onDropTool(payload, {
+              atMs: xToMs(e.clientX),
+              segmentId: seg?.dataset['segmentId'],
+            });
+          }}
           onPointerDown={(e) => {
-            // Clic dans une zone VIDE de la timeline (pas sur un élément) : la lecture s'y place.
+            // Zone VIDE de la timeline (pas sur un élément) : glisser trace un rectangle de
+            // sélection ; un simple clic y place la tête de lecture.
             const t = e.target as HTMLElement;
             if (t === e.currentTarget || t.classList.contains('tl-row'))
-              start(e, { kind: 'scrub' });
+              start(e, {
+                kind: 'marquee',
+                x0: e.clientX,
+                y0: e.clientY,
+                x1: e.clientX,
+                y1: e.clientY,
+                additive: e.shiftKey || e.ctrlKey || e.metaKey,
+                bx: e.currentTarget.getBoundingClientRect().left,
+                by: e.currentTarget.getBoundingClientRect().top,
+              });
           }}
         >
           <div
@@ -317,6 +506,7 @@ export function Timeline({
                   role="button"
                   tabIndex={0}
                   data-testid={`segment-${s.id}`}
+                  data-segment-id={s.kind === 'gap' ? undefined : s.id}
                   data-kind={s.kind}
                   aria-label={`${label}, ${((p.editEndMs - p.editStartMs) / 1000).toFixed(2)} s`}
                   aria-pressed={isSel('segment', s.id)}
@@ -395,50 +585,28 @@ export function Timeline({
 
           <div className="tl-row" aria-label="Piste des calques">
             {doc.overlays.flatMap((o) =>
-              timingRanges(doc, asTiming(o.timing)).map((r, k) => (
-                <div
-                  key={`${o.id}-${k}`}
-                  role="button"
-                  tabIndex={0}
-                  className={`tl-item tl-overlay${isSel('overlay', o.id) ? ' selected' : ''}${assetMissing(o.assetId) ? ' missing' : ''}`}
-                  style={{
-                    left: msToPx(r.editStartMs, pxPerSec),
-                    width: Math.max(4, msToPx(r.editEndMs - r.editStartMs, pxPerSec)),
-                  }}
-                  onPointerDown={() => select({ kind: 'overlay', id: o.id })}
-                >
-                  <span className="tl-text">
-                    {o.kind === 'text'
+              timingRanges(doc, asTiming(o.timing)).map((r, k) =>
+                itemBox({ kind: 'overlay', id: o.id }, r, k, {
+                  className: `tl-overlay${assetMissing(o.assetId) ? ' missing' : ''}`,
+                  testId: `tl-overlay-${o.id}`,
+                  label:
+                    o.kind === 'text'
                       ? `T ${o.text ?? ''}`
-                      : `${o.kind === 'meme' ? 'Mème' : 'Image'} ${assetName(o.assetId) ?? ''}${assetMissing(o.assetId) ? ' (manquant)' : ''}`}
-                  </span>
-                </div>
-              )),
+                      : `${o.kind === 'meme' ? 'Mème' : 'Image'} ${assetName(o.assetId) ?? ''}${assetMissing(o.assetId) ? ' (manquant)' : ''}`,
+                }),
+              ),
             )}
           </div>
 
           <div className="tl-row" aria-label="Piste des vidéos en calques">
             {(doc.videos ?? []).flatMap((v) =>
-              timingRanges(doc, asTiming(v.timing)).map((r, k) => (
-                <div
-                  key={`${v.id}-${k}`}
-                  role="button"
-                  tabIndex={0}
-                  data-testid="tl-video"
-                  className={`tl-item tl-video${isSel('video', v.id) ? ' selected' : ''}${assetMissing(v.assetId) ? ' missing' : ''}`}
-                  style={{
-                    left: msToPx(r.editStartMs, pxPerSec),
-                    width: Math.max(4, msToPx(r.editEndMs - r.editStartMs, pxPerSec)),
-                  }}
-                  onPointerDown={() => select({ kind: 'video', id: v.id })}
-                >
-                  <span className="tl-text">
-                    ▶ {assetName(v.assetId) ?? 'vidéo'}
-                    {v.muted ? ' 🔇' : ''}
-                    {assetMissing(v.assetId) ? ' (manquante)' : ''}
-                  </span>
-                </div>
-              )),
+              timingRanges(doc, asTiming(v.timing)).map((r, k) =>
+                itemBox({ kind: 'video', id: v.id }, r, k, {
+                  className: `tl-video${assetMissing(v.assetId) ? ' missing' : ''}`,
+                  testId: 'tl-video',
+                  label: `▶ ${assetName(v.assetId) ?? 'vidéo'}${v.muted ? ' 🔇' : ''}${assetMissing(v.assetId) ? ' (manquante)' : ''}`,
+                }),
+              ),
             )}
           </div>
 
@@ -515,83 +683,28 @@ export function Timeline({
                 anchor: 'source',
                 srcStartMs: m.srcStartMs as never,
                 srcEndMs: m.srcEndMs as never,
-              }).map((r, k) => (
-                <div
-                  key={`${m.id}-${k}`}
-                  role="button"
-                  tabIndex={0}
-                  className={`tl-item tl-caption manual${isSel('caption', m.id) ? ' selected' : ''}`}
-                  style={{
-                    left: msToPx(r.editStartMs, pxPerSec),
-                    width: Math.max(4, msToPx(r.editEndMs - r.editStartMs, pxPerSec)),
-                  }}
-                  onPointerDown={() => select({ kind: 'caption', id: m.id })}
-                >
-                  <span className="tl-text">✎ {texts?.manual[m.id] ?? '…'}</span>
-                </div>
-              )),
+              }).map((r, k) =>
+                itemBox({ kind: 'manual', id: m.id }, r, k, {
+                  className: 'tl-caption manual',
+                  testId: `manual-${m.id}`,
+                  label: `✎ ${texts?.manual[m.id] ?? '…'}`,
+                }),
+              ),
             )}
           </div>
 
           <div className="tl-row" aria-label="Piste des effets">
-            {doc.effects.flatMap((e) => {
-              const g = ghost(e.id, 'effect') as Extract<Drag, { kind: 'effect' }> | null;
-              return timingRanges(doc, asTiming(e.timing)).map((r, k) => {
-                let left = msToPx(r.editStartMs, pxPerSec);
-                let w = msToPx(r.editEndMs - r.editStartMs, pxPerSec);
-                if (g?.edge === 'body') left += g.dx;
-                else if (g?.edge === 'start') {
-                  left += g.dx;
-                  w -= g.dx;
-                } else if (g?.edge === 'end') w += g.dx;
+            {doc.effects.flatMap((e) =>
+              timingRanges(doc, asTiming(e.timing)).map((r, k) => {
                 const def = EFFECT_CATALOG[e.type];
-                return (
-                  <div
-                    key={`${e.id}-${k}`}
-                    role="button"
-                    tabIndex={0}
-                    title={def.hint}
-                    data-testid={`effect-${e.id}`}
-                    className={`tl-item tl-effect ${def.category}${e.enabled ? '' : ' disabled'}${isSel('effect', e.id) ? ' selected' : ''}`}
-                    style={{ left, width: Math.max(4, w) }}
-                    onPointerDown={(ev) => {
-                      select({ kind: 'effect', id: e.id });
-                      start(ev, { kind: 'effect', id: e.id, edge: 'body', x0: ev.clientX, dx: 0 });
-                    }}
-                  >
-                    <span className="tl-text">{def.label}</span>
-                    {editable && (
-                      <>
-                        <span
-                          className="tl-handle start"
-                          onPointerDown={(ev) =>
-                            start(ev, {
-                              kind: 'effect',
-                              id: e.id,
-                              edge: 'start',
-                              x0: ev.clientX,
-                              dx: 0,
-                            })
-                          }
-                        />
-                        <span
-                          className="tl-handle end"
-                          onPointerDown={(ev) =>
-                            start(ev, {
-                              kind: 'effect',
-                              id: e.id,
-                              edge: 'end',
-                              x0: ev.clientX,
-                              dx: 0,
-                            })
-                          }
-                        />
-                      </>
-                    )}
-                  </div>
-                );
-              });
-            })}
+                return itemBox({ kind: 'effect', id: e.id }, r, k, {
+                  className: `tl-effect ${def.category}${e.enabled ? '' : ' disabled'}`,
+                  testId: `effect-${e.id}`,
+                  title: def.hint,
+                  label: def.label,
+                });
+              }),
+            )}
           </div>
 
           {tracksByRole.map((t) => {
@@ -628,25 +741,13 @@ export function Timeline({
           })}
           <div className="tl-row" aria-label="Piste des effets sonores">
             {doc.audio.sfx.flatMap((x) =>
-              timingRanges(doc, asTiming(x.timing)).map((r, k) => (
-                <div
-                  key={`${x.id}-${k}`}
-                  role="button"
-                  tabIndex={0}
-                  data-testid="tl-sfx"
-                  className={`tl-item tl-sfx${isSel('sfx', x.id) ? ' selected' : ''}${assetMissing(x.assetId) ? ' missing' : ''}${doc.audio.silent ? ' muted' : ''}`}
-                  style={{
-                    left: msToPx(r.editStartMs, pxPerSec),
-                    width: Math.max(4, msToPx(r.editEndMs - r.editStartMs, pxPerSec)),
-                  }}
-                  onPointerDown={() => select({ kind: 'sfx', id: x.id })}
-                >
-                  <span className="tl-text">
-                    ♪ {assetName(x.assetId) ?? 'son'}
-                    {assetMissing(x.assetId) ? ' (manquant)' : ''}
-                  </span>
-                </div>
-              )),
+              timingRanges(doc, asTiming(x.timing)).map((r, k) =>
+                itemBox({ kind: 'sfx', id: x.id }, r, k, {
+                  className: `tl-sfx${assetMissing(x.assetId) ? ' missing' : ''}${doc.audio.silent ? ' muted' : ''}`,
+                  testId: 'tl-sfx',
+                  label: `♪ ${assetName(x.assetId) ?? 'son'}${assetMissing(x.assetId) ? ' (manquant)' : ''}`,
+                }),
+              ),
             )}
           </div>
 
@@ -657,6 +758,25 @@ export function Timeline({
           />
           {snapAt !== null && (
             <div className="tl-snap" style={{ left: msToPx(snapAt, pxPerSec) }} />
+          )}
+          {dropAt !== null && (
+            <div
+              className="tl-drop"
+              data-testid="tl-drop"
+              style={{ left: msToPx(dropAt, pxPerSec) }}
+            />
+          )}
+          {marquee && (
+            <div
+              className="tl-marquee"
+              data-testid="tl-marquee"
+              style={{
+                left: Math.min(marquee.x0, marquee.x1) - marquee.bx,
+                top: Math.min(marquee.y0, marquee.y1) - marquee.by,
+                width: Math.abs(marquee.x1 - marquee.x0),
+                height: Math.abs(marquee.y1 - marquee.y0),
+              }}
+            />
           )}
         </div>
       </div>

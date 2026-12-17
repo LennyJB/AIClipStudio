@@ -336,8 +336,9 @@ test('sous-titre ajouté : texte affiché pseudonymisé par le serveur, comme da
 }) => {
   await open(page);
   await page.getByTestId('ruler').click({ position: { x: 60, y: 5 } });
+  await page.getByTestId('tool-tab-texte').click();
   await page.getByTestId('manual-new').fill('GG Théo');
-  await page.getByRole('button', { name: 'Ajouter à la tête de lecture' }).click();
+  await page.getByTestId('add-manual-caption').click();
   // Un sous-titre coupé par un raccord apparaît une fois par morceau.
   await expect(page.getByText('✎ GG [Coéquipier 1]').first()).toBeVisible();
   await expect(page.getByText('GG Théo', { exact: true })).toHaveCount(0);

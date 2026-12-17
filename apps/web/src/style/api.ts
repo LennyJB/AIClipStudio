@@ -123,6 +123,19 @@ export interface ProfileDetail {
 
 const rid = () => crypto.randomUUID();
 
+/** Profil de style appliqué à un projet de clip (lecture seule dans l'éditeur). */
+export type ProjectStyle =
+  | { applied: false }
+  | {
+      applied: true;
+      profileId: string;
+      profileName: string;
+      version: number;
+      contentType: string;
+      createdAt: string;
+      values: Record<string, Scalar>;
+    };
+
 export const styleApi = {
   catalog: () =>
     getJson<{ groups: Record<string, string>; features: FeatureDef[] }>('/api/style/catalog'),
@@ -151,6 +164,8 @@ export const styleApi = {
       send('POST', { requestId: rid(), version }),
     ),
   games: () => getJson<{ games: string[] }>('/api/games'),
+  projectStyle: (projectId: string) =>
+    getJson<ProjectStyle>(`/api/clip-projects/${encodeURIComponent(projectId)}/style`),
   references: () => getJson<{ references: StyleReference[] }>('/api/style-references'),
   storage: () => getJson<ReferenceStorage>('/api/style-references/storage'),
   thumbnailUrl: (id: string) => `/api/style-references/${id}/thumbnail`,

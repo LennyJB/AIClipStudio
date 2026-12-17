@@ -729,6 +729,19 @@ export function Player({ doc, server, texts, media, session, ui, library, childr
     }
   };
 
+  /** Barre de progression : un clic (ou un glissement) place la tête de lecture. */
+  const seekFromBar = (e: React.PointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    if (r.width <= 0) return;
+    if (ui.getState().playing) {
+      clock.pause();
+      engine.current?.stop();
+      ui.getState().setPlaying(false);
+    }
+    const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    ui.getState().setPlayhead(Math.min(durationMs - 1, Math.max(0, f * durationMs)));
+  };
+
   const frameMs = 1000 / fps;
   const step = (dir: number) => {
     if (ui.getState().playing) return;
@@ -775,6 +788,28 @@ export function Player({ doc, server, texts, media, session, ui, library, childr
         hidden
         data-testid="proxy-b"
       />
+      <div
+        className="editor-progress"
+        role="slider"
+        tabIndex={0}
+        aria-label="Position dans le clip"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(durationMs)}
+        aria-valuenow={Math.round(playhead)}
+        data-testid="progress"
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          seekFromBar(e);
+        }}
+        onPointerMove={(e) => {
+          if (e.buttons & 1) seekFromBar(e);
+        }}
+      >
+        <div
+          className="editor-progress-fill"
+          style={{ width: `${durationMs > 0 ? Math.min(100, (playhead / durationMs) * 100) : 0}%` }}
+        />
+      </div>
       <div className="editor-transport" role="group" aria-label="Lecture">
         <button type="button" onClick={() => step(-1)} aria-label="Image précédente">
           ◀︎|

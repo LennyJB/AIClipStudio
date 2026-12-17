@@ -46,6 +46,11 @@ interface Props {
   title?: string;
   /** Intervalle de suivi d'une vidéo en préparation (ms). */
   pollMs?: number;
+  /**
+   * Glisser-déposer (éditeur) : un média présent peut être glissé vers la timeline ou l'aperçu ;
+   * `onDragAsset` dépose les données du glissement.
+   */
+  onDragAsset?: ((a: AssetDto, e: React.DragEvent) => void) | undefined;
 }
 
 const duration = (ms: number | null) => {
@@ -53,7 +58,14 @@ const duration = (ms: number | null) => {
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')}`;
 };
 
-export function LibraryPanel({ api = libraryApi, onPick, kind, title, pollMs = 1000 }: Props) {
+export function LibraryPanel({
+  api = libraryApi,
+  onPick,
+  kind,
+  title,
+  pollMs = 1000,
+  onDragAsset,
+}: Props) {
   const lib = useLibrary(api);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [rights, setRights] = useState<AssetRights | ''>('');
@@ -223,6 +235,11 @@ export function LibraryPanel({ api = libraryApi, onPick, kind, title, pollMs = 1
             className={`lib-item${a.status === 'missing' ? ' missing' : ''}`}
             data-testid="library-item"
             data-asset-id={a.id}
+            draggable={!!onDragAsset && a.status === 'ok'}
+            onDragStart={onDragAsset && a.status === 'ok' ? (e) => onDragAsset(a, e) : undefined}
+            title={
+              onDragAsset && a.status === 'ok' ? 'Glissez vers la timeline ou l’aperçu' : undefined
+            }
           >
             {a.kind === 'image' || a.kind === 'video' ? (
               a.status === 'ok' ? (
