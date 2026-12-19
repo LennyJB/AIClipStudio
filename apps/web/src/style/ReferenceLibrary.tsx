@@ -732,8 +732,9 @@ export function ReferenceLibrary({
         Les vidéos choisies sont copiées dans le stockage d’AI Clip Studio : vos fichiers d’origine
         ne sont jamais modifiés ni supprimés, et aucune vidéo n’est envoyée sur Internet. Une
         analyse ne change aucun profil : dans l’onglet Profils, « Apprendre » propose un brouillon
-        que vous validez, modifiez ou refusez. Sous-titres, zooms, facecam et effets ne sont pas
-        encore mesurables dans une référence.
+        que vous validez, modifiez ou refusez. Sous-titres et facecam ne sont mesurables que par
+        l’analyse visuelle (Claude, payante) : quelques images envoyées seulement après votre accord
+        explicite, coût affiché avant. Zooms et effets ne sont pas mesurables dans une référence.
       </Callout>
 
       <section
