@@ -339,6 +339,13 @@ export class StyleRepository {
       .all(profileId)
       .map(toReference);
   }
+  /** Toutes les références d'un profil, analysées localement ou non (analyse visuelle, PR D). */
+  allReferencesForProfile(profileId: string): StyleReferenceRow[] {
+    return this.db
+      .prepare('SELECT * FROM style_references WHERE profile_id = ? ORDER BY created_at, id')
+      .all(profileId)
+      .map(toReference);
+  }
   insertReference(
     r: Pick<
       StyleReferenceRow,

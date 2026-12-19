@@ -19,6 +19,7 @@ import { SourceLocations } from './recordings/source-location';
 import { RecordingRemovalService } from './recordings/removal';
 import { TrackSpeechService } from './recordings/speech';
 import { StyleService } from './style/service';
+import { StyleVisionService } from './style/vision';
 import { RawExportService } from './clips/raw-export';
 import type { VisionModelManifest } from './vision/model';
 import { VisionModelService } from './vision/service';
@@ -49,6 +50,7 @@ export interface Services {
   speech: TrackSpeechService;
   /** Apprentissage du style de montage (étape 10). */
   style: StyleService;
+  styleVision: StyleVisionService;
   /** Export brut (MP4 au format d'origine, vidéo copiée, son mixé). */
   rawExports: RawExportService;
   /** Reconnaissance d'image locale (modèle CLIP facultatif) pour les types de contenu. */
@@ -99,6 +101,8 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
     () => clips.edits,
   );
   clips.styleProvider = style;
+  const styleVision = new StyleVisionService(ctx, () => runner, style, modelProvider);
+  style.visionObservation = (id) => styleVision.latestObservation(id);
   const renders = new RenderService(ctx, clips, exportAudio, () => runner, assets);
   const editorMedia = new EditorMediaService(
     ctx,
@@ -117,6 +121,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
       ...renders.handlers(),
       ...contentTypes.handlers(),
       ...style.handlers(),
+      ...styleVision.handlers(),
       ...rawExports.handlers(),
       ...speech.handlers(),
       ...vision.handlers(),
@@ -149,6 +154,7 @@ export function createServices(ctx: AppContext, opts: ServiceOptions = {}): Serv
     removal: new RecordingRemovalService(ctx),
     speech,
     style,
+    styleVision,
     rawExports,
     vision,
   };

@@ -243,5 +243,5 @@ Vidéo brute (**facultative**) :
 Espace disque : la bibliothèque affiche l'espace occupé par les copies (montées, brutes) et
 l'espace libre. Retirer une référence supprime ses copies gérées et sa miniature.
 
-Aucune vidéo n'est envoyée à Claude. L'analyse visuelle par Claude (PR D) n'enverra que des
+Aucune vidéo n'est envoyée à Claude. L'analyse visuelle par Claude (PR D, réalisée, voir `docs/architecture.md` §28) n'envoie que des
 images représentatives, après affichage du coût et accord explicite.

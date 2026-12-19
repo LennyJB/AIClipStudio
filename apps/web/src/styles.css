@@ -1722,3 +1722,40 @@ ul.proposals > li {
   background: #000;
   border-radius: 4px;
 }
+
+/* Analyse visuelle d'une référence (PR D). */
+.ref-vision > summary {
+  cursor: pointer;
+  margin: 0.35rem 0;
+}
+.ref-vision-frames {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+  gap: 0.35rem;
+  margin: 0.35rem 0;
+}
+.ref-vision-frames figure {
+  margin: 0;
+}
+.ref-vision-frames img {
+  width: 100%;
+  border-radius: 4px;
+  display: block;
+}
+.ref-vision-cost,
+.ref-vision-values {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.15rem 0.75rem;
+  margin: 0.35rem 0;
+  font-size: 0.85rem;
+}
+.ref-vision-cost > div,
+.ref-vision-values > div {
+  display: contents;
+}
+.ref-vision-cost dd,
+.ref-vision-values dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}

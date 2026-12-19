@@ -44,13 +44,16 @@ function uploadBody(req: FastifyRequest) {
   };
 }
 
+const FrameParams = z.object({ estimateId: z.uuid(), label: z.string().regex(/^F\d{1,2}$/u) });
+
 /**
  * Style de montage (étape 10) : catalogue, profils (versions, brouillons, validation), vidéos
- * de référence et style appliqué à un projet. Tout est local : aucune route n'appelle un service
- * externe ni ne transmet de vidéo.
+ * de référence et style appliqué à un projet. Tout est local, SAUF l'analyse visuelle (PR D) :
+ * elle n'envoie quelques images à Claude qu'après estimation affichée et accord explicite
+ * (`POST …/vision` avec plafond accepté et consentement), jamais d'office ni en tâche de fond.
  */
 export function registerStyleRoutes(app: FastifyInstance, services: Services) {
-  const { style, editorMedia } = services;
+  const { style, styleVision, editorMedia } = services;
   const access = editorMedia.access;
   // Mêmes contrôles que l'import de la bibliothèque de médias (§5.2) : bouclage, Host,
   // Origin, Sec-Fetch-Site. Aucun chemin ne vient de la requête.
@@ -152,6 +155,34 @@ export function registerStyleRoutes(app: FastifyInstance, services: Services) {
   app.post('/api/style-references/:id/analyze', async (req, reply) =>
     reply.status(202).send(style.analyzeReference(parse(UuidParams, req.params).id)),
   );
+
+  /* Analyse visuelle (PR D) : estimation locale, images montrées, appel payant sur accord. */
+  app.post('/api/style-references/:id/vision/estimate', async (req) => {
+    guard(req);
+    return styleVision.estimate(parse(UuidParams, req.params).id);
+  });
+  app.get('/api/style-vision/:estimateId/frames/:label', async (req, reply) => {
+    access.checkMediaRequest(req);
+    const p = parse(FrameParams, req.params);
+    const file = styleVision.frameFile(p.estimateId, p.label);
+    return reply
+      .headers({
+        ...PROTECTED_HEADERS,
+        'cache-control': 'private, no-store',
+        'content-type': 'image/jpeg',
+        'content-disposition': 'inline',
+        'content-security-policy': "default-src 'none'; sandbox",
+      })
+      .send(createReadStream(file));
+  });
+  app.post('/api/style-references/:id/vision', async (req, reply) => {
+    guard(req);
+    return reply.status(202).send(styleVision.run(parse(UuidParams, req.params).id, req.body));
+  });
+  app.get('/api/style-references/:id/vision', async (req) => ({
+    runs: styleVision.runs(parse(UuidParams, req.params).id),
+    totalSpentUsd: styleVision.totalSpentUsd(),
+  }));
 
   app.get('/api/clip-projects/:id/style', async (req) =>
     style.projectStyle(parse(UuidParams, req.params).id),

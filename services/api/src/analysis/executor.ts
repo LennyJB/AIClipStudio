@@ -132,7 +132,8 @@ export class CallExecutor {
     const base: Omit<NewCall, 'id' | 'attempt' | 'requestRelPath'> = {
       runId: p.runId,
       windowId: p.windowId,
-      stage: p.req.stage,
+      // L'analyse éditoriale n'envoie que des requêtes de repérage ou approfondies.
+      stage: p.req.stage as 'triage' | 'deep',
       chunkIndex: p.chunkIndex,
       model: p.req.model,
       promptVersion: p.req.promptVersion,
