@@ -811,7 +811,28 @@ function EditorRender({
           </p>
         )}
         {row?.status === 'succeeded' && (
-          <video controls src={clipsApi.videoUrl(row.id)} width={270} />
+          <>
+            {/* Le rendu est enregistré sur le disque : rien ne se télécharge tout seul. */}
+            <p className="small" data-testid="render-download">
+              <a href={clipsApi.downloadUrl(row.id)} download>
+                Télécharger le MP4
+              </a>
+              {row.srtRelPath && (
+                <>
+                  {' · '}
+                  <a href={clipsApi.srtUrl(row.id)} download>
+                    sous-titres (.srt)
+                  </a>
+                </>
+              )}
+            </p>
+            {row.outputRelPath && (
+              <p className="small muted" data-testid="render-path">
+                Enregistré aussi sur cet ordinateur : <code>storage/{row.outputRelPath}</code>
+              </p>
+            )}
+            <video controls src={clipsApi.videoUrl(row.id)} width={270} />
+          </>
         )}
       </section>
     </details>
